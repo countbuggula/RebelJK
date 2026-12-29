@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // this file holds commands that can be executed by the server console, but not remote clients
 
 #include "g_local.h"
+#include "g_mission.h"
 
 /*
 ==============================================================================
@@ -1650,6 +1651,11 @@ svcmd_t svcmds[] = {
 	{ "listAdmins",					Svcmd_ListAdmins_f,					qfalse },
 
 	{ "listip",						Svcmd_ListIP_f,						qfalse },
+
+	{ "mission_abort",				Svcmd_MissionAbort_f,				qfalse },
+	{ "mission_complete",			Svcmd_MissionComplete_f,			qfalse },
+	{ "mission_fail",				Svcmd_MissionFail_f,				qfalse },
+	{ "mission_status",				Svcmd_MissionStatus_f,				qfalse },
 
 	{ "pause",						SV_Pause_f,							qfalse },
 

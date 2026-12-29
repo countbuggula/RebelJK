@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "mission_id": "op_2026_0042",
+  "seed": 918273645,
+  "mission_type": "espionage",
+  "map": {
+    "template_id": "facility_outpost_01",
+    "biome_theme": "temperate_industrial",
+    "facility_tier": 2,
+    "active_sectors": ["sector_north", "sector_core", "sector_dock"],
+    "time_limit_sec": 900
+  },
+  "player": {
+    "faction_id": "faction_attacker",
+    "archetype_id": "operative_recon",
+    "model": "models/players/operative_a",
+    "skin": "default",
+    "health": 100,
+    "armor": 50,
+    "spawn_tag": "entry_dock_west",
+    "weapons": ["weapon_sidearm", "weapon_carbine", "weapon_detonator"],
+    "starting_weapon": "weapon_carbine"
+  },
+  "garrison": {
+    "faction_id": "faction_defender",
+    "difficulty": 1,
+    "initial_alert_state": "patrol",
+    "max_concurrent_npcs": 28,
+    "reinforcement_interval_sec": 20,
+    "reinforcement_batch_size": 4,
+    "troop_pool": [
+      { "unit_type_id": "trooper_standard", "count": 24, "behavior": "patrol" },
+      { "unit_type_id": "trooper_heavy",    "count": 6,  "behavior": "guard_objective" },
+      { "unit_type_id": "officer_commander","count": 2,  "behavior": "guard_objective" }
+    ]
+  },
+  "objectives": [
+    {
+      "id": "obj_download_intel",
+      "type": "hack_terminal",
+      "required": true,
+      "slot_tag": "terminal_core_01",
+      "label": "Download Encrypted Sector Logs",
+      "params": {
+        "hack_duration_sec": 12.0,
+        "trigger_alert_on_start": true
+      }
+    },
+    {
+      "id": "obj_extract",
+      "type": "extract_zone",
+      "required": true,
+      "depends_on": ["obj_download_intel"],
+      "slot_tag": "extract_dock_west",
+      "label": "Return to Extraction Point",
+      "params": {
+        "hold_duration_sec": 2.0
+      }
+    }
+  ],
+  "runtime": {
+    "result_output_path": "/tmp/rebeljk_test_result.json",
+    "auto_quit_on_end": true,
+    "end_screen_delay_sec": 5.0,
+    "renderer_profile": "vulkan_high"
+  }
+}

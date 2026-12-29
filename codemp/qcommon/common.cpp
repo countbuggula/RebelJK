@@ -27,6 +27,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "stringed_ingame.h"
 #include "qcommon/cm_public.h"
 #include "qcommon/game_version.h"
+#include "qcommon/mission_io.h"
 #include "../server/NPCNav/navigator.h"
 #include "../shared/sys/sys_local.h"
 #if defined(_WIN32)
@@ -1296,6 +1297,7 @@ void Com_Init( char *commandLine ) {
 
 		VM_Init();
 		SV_Init();
+		Mission_Init();
 
 		com_dedicated->modified = qfalse;
 		if ( !com_dedicated->integer ) {
@@ -1308,8 +1310,13 @@ void Com_Init( char *commandLine ) {
 		com_frameTime = Com_Milliseconds();
 
 
-		// add + commands from command line
-		if ( !Com_AddStartupCommands() )
+		// add + commands from command line (queue mission map load first so
+		// trailing CLI commands like +wait/+mission_complete run after map load)
+		qboolean startupCommands = Mission_QueueStartupCommands();
+		if ( Com_AddStartupCommands() ) {
+			startupCommands = qtrue;
+		}
+		if ( !startupCommands )
 		{
 			// if the user didn't give any commands, run default action
 			if ( !com_dedicated->integer )
@@ -1711,6 +1718,7 @@ Com_Shutdown
 void MSG_shutdownHuffman();
 void Com_Shutdown (void)
 {
+	Mission_Shutdown();
 	CM_ClearMap();
 
 	if (logfile) {

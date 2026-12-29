@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_nav.h"
 #include "bg_saga.h"
 #include "b_local.h"
+#include "g_mission.h"
 
 level_locals_t	level;
 
@@ -542,6 +543,8 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 			SP_info_jedimaster_start( ent );
 		}
 	}
+
+	G_Mission_Init();
 }
 
 void G_AddSimpleStatsToFile();
@@ -554,6 +557,8 @@ G_ShutdownGame
 void G_ShutdownGame( int restart ) {
 	int i = 0;
 	gentity_t *ent;
+
+	G_Mission_Shutdown( restart );
 
 	//This is for the previous map, so do this here, not in initgame so cl->pers stuff does not get cleared.
 	G_AddSimpleStatsToFile();//Add previous maps stats from memory to file.
@@ -3384,6 +3389,8 @@ void G_RunFrame( int levelTime ) {
 
 	static int lastMsgTime = 0;//OSP: pause
 
+	G_Mission_RunFrame();
+
 	if (!level.numVotingClients && g_autoQuit.integer) {
 		if (levelTime > g_autoQuit.integer * 24 * 60 * 60 * 1000) {//X days
 			//Where to do this other than runframe.. something thats called like every 1 second?
@@ -3555,14 +3562,14 @@ void G_RunFrame( int levelTime ) {
 
 
 
-	if (g_allowNPC.integer)
+	if (g_allowNPC.integer || G_Mission_IsActive())
 	{
 		NAV_CheckCalcPaths();
 	}
 
 	AI_UpdateGroups();
 
-	if (g_allowNPC.integer)
+	if (g_allowNPC.integer || G_Mission_IsActive())
 	{
 		if ( d_altRoutes.integer )
 		{
@@ -3966,7 +3973,7 @@ void G_RunFrame( int levelTime ) {
 				}
 			}
 
-			if (g_allowNPC.integer)
+			if (g_allowNPC.integer || G_Mission_IsActive())
 			{
 				//This was originally intended to only be done for client 0.
 				//Make sure it doesn't slow things down too much with lots of clients in game.
@@ -4026,7 +4033,7 @@ void G_RunFrame( int levelTime ) {
 //unlagged - backward reconciliation #2
 */
 
-		if (g_allowNPC.integer)
+		if (g_allowNPC.integer || G_Mission_IsActive())
 		{
 			ClearNPCGlobals();
 		}

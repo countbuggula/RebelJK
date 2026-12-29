@@ -29,6 +29,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/cm_public.h"
 #include "icarus/GameInterface.h"
 #include "qcommon/timing.h"
+#include "qcommon/mission_io.h"
 #include "NPCNav/navigator.h"
 
 botlib_export_t	*botlib_export;
@@ -3157,6 +3158,9 @@ void SV_BindGame( void ) {
 		gi.G2API_CleanEntAttachments			= SV_G2API_CleanEntAttachments;
 		gi.G2API_OverrideServer					= SV_G2API_OverrideServer;
 		gi.G2API_GetSurfaceName					= SV_G2API_GetSurfaceName;
+		gi.Mission_IsActive						= Mission_IsActive;
+		gi.Mission_GetManifestText				= Mission_GetManifestText;
+		gi.Mission_WriteResult					= Mission_WriteResult;
 
 		GetGameAPI = (GetGameAPI_t)gvm->GetModuleAPI;
 		ret = GetGameAPI( GAME_API_VERSION, &gi );

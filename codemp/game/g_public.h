@@ -1098,6 +1098,11 @@ typedef struct gameImport_s {
 	void		(*G2API_CleanEntAttachments)			( void );
 	qboolean	(*G2API_OverrideServer)					( void *serverInstance );
 	void		(*G2API_GetSurfaceName)					( void *ghoul2, int surfNumber, int modelIndex, char *fillBuf );
+
+	// mission runner handoff
+	qboolean	(*Mission_IsActive)						( void );
+	int			(*Mission_GetManifestText)				( char *buf, int bufSize );
+	qboolean	(*Mission_WriteResult)					( const char *jsonText, qboolean triggerQuit );
 } gameImport_t;
 
 typedef struct gameExport_s {

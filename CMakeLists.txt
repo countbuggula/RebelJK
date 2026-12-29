@@ -43,7 +43,7 @@ option(BuildMPGame "Whether to create projects for the MP server-side gamecode (
 option(BuildMPCGame "Whether to create projects for the MP clientside gamecode (cgamex86.dll)" ON)
 option(BuildMPUI "Whether to create projects for the MP UI code (uix86.dll)" ON)
 
-option(BuildDiscordRichPresence "Whether to build with Discord Rich Presence integration" ON)
+option(BuildDiscordRichPresence "Whether to build with Discord Rich Presence integration" OFF)
 
 option(BuildTests "Whether to build automatic unit tests (requires Boost)" OFF)
 
