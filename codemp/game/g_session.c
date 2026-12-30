@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "g_local.h"
+#include "g_mission.h"
 
 /*
 =======================================================================
@@ -150,6 +151,10 @@ void G_ReadSessionData( gclient_t *client )
 	client->sess.sawMOTD		= (qboolean)tempSawMOTD;
 	client->sess.raceMode		= (qboolean)tempRaceMode;
 
+	if ( G_Mission_IsActive() && client->sess.sessionTeam == TEAM_SPECTATOR ) {
+		client->sess.sessionTeam = TEAM_FREE;
+	}
+
 	if (client->sess.movementStyle == 0)
 		client->sess.movementStyle = 1;//Sad fucking hack to stop it defaulting to siege if player never joined game previous round.. Dunno man
 
@@ -188,7 +193,9 @@ void G_InitSessionData( gclient_t *client, char *userinfo, qboolean isBot ) {
 	client->sess.siegeDesiredTeam = TEAM_FREE;
 
 	// initial team determination
-	if ( level.gametype >= GT_TEAM ) {
+	if ( G_Mission_IsActive() && !isBot ) {
+		sess->sessionTeam = TEAM_FREE;
+	} else if ( level.gametype >= GT_TEAM ) {
 		if ( g_teamAutoJoin.integer && !(g_entities[client-level.clients].r.svFlags & SVF_BOT) ) {
 			sess->sessionTeam = PickTeam( -1 );
 			client->ps.fd.forceDoInit = 1; //every time we change teams make sure our force powers are set right

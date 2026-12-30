@@ -82,6 +82,15 @@ void UIVM_MouseEvent( int dx, int dy ) {
 	uie->MouseEvent( dx, dy );
 }
 
+void UIVM_MouseAbsEvent( int x, int y ) {
+	if ( !uivm || uivm->isLegacy || !uie || !uie->MouseAbsEvent ) {
+		return;
+	}
+	VMSwap v( uivm );
+
+	uie->MouseAbsEvent( x, y );
+}
+
 void UIVM_Refresh( int realtime ) {
 	if ( uivm->isLegacy ) {
 		VM_Call( uivm, UI_REFRESH, realtime );

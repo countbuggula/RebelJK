@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -58,6 +59,85 @@ bool IsSafeTemplateId( const std::string &id ) {
 
 bool IsValidMissionType( const std::string &t ) {
 	return ( t == "espionage" || t == "capture" || t == "sabotage" );
+}
+
+std::string StripPrefix( const std::string &s, const char *prefix ) {
+	size_t plen = std::strlen( prefix );
+	if ( s.size() >= plen && Q_stricmpn( s.c_str(), prefix, static_cast<int>( plen ) ) == 0 ) {
+		return s.substr( plen );
+	}
+	return s;
+}
+
+bool VfsFileExists( const std::string &qpath ) {
+	return FS_ReadFile( qpath.c_str(), NULL ) > 0;
+}
+
+void SelectPlayerModelCvar( const json &playerObj, int64_t seed ) {
+	std::string model;
+	std::string skin = "default";
+
+	if ( playerObj.contains( "model" ) && playerObj["model"].is_string() ) {
+		model = StripPrefix( playerObj["model"].get<std::string>(), "models/players/" );
+	}
+	if ( playerObj.contains( "skin" ) && playerObj["skin"].is_string() && !playerObj["skin"].get<std::string>().empty() ) {
+		skin = playerObj["skin"].get<std::string>();
+	}
+
+	std::string chosen;
+	if ( !model.empty() && Q_stricmp( model.c_str(), "random" ) != 0 ) {
+		if ( VfsFileExists( "models/players/" + model + "/model.glm" ) ) {
+			chosen = model + "/" + skin;
+		}
+	}
+
+	if ( chosen.empty() ) {
+		int numDirs = 0;
+		char **dirList = FS_ListFiles( "models/players", "/", &numDirs );
+		std::vector<std::string> roster;
+		if ( dirList && numDirs > 0 ) {
+			for ( int i = 0; i < numDirs; ++i ) {
+				const char *entry = dirList[i];
+				if ( !entry || !entry[0] || entry[0] == '_' || entry[0] == '.' ) {
+					continue;
+				}
+				std::string name( entry );
+				// Strip trailing slash if returned by FS_ListFiles
+				while ( !name.empty() && ( name[name.size() - 1] == '/' || name[name.size() - 1] == '\\' ) ) {
+					name.erase( name.size() - 1 );
+				}
+				if ( name.empty() ) {
+					continue;
+				}
+				std::string base = "models/players/" + name + "/";
+				if ( !VfsFileExists( base + "model.glm" ) ) {
+					continue;
+				}
+				if ( !VfsFileExists( base + "icon_default.jpg" ) && !VfsFileExists( base + "icon_default.tga" ) ) {
+					continue;
+				}
+				roster.push_back( name );
+			}
+			FS_FreeFileList( dirList );
+		}
+
+		if ( !roster.empty() ) {
+			uint64_t x = static_cast<uint64_t>( Sys_Milliseconds() ) ^ ( static_cast<uint64_t>( seed ) * 0x9e3779b97f4a7c15ULL );
+			if ( x == 0 ) {
+				x = 0x9e3779b97f4a7c15ULL;
+			}
+			x ^= x >> 12;
+			x ^= x << 25;
+			x ^= x >> 27;
+			x *= 2685821657736338717ULL;
+			chosen = roster[static_cast<size_t>( x % roster.size() )] + "/default";
+		}
+	}
+
+	if ( !chosen.empty() ) {
+		Cvar_Set( "model", chosen.c_str() );
+		Com_Printf( "Mission_Init: selected player model '%s'\n", chosen.c_str() );
+	}
 }
 
 bool ReadTextFileLimited( const std::string &path, size_t maxBytes, std::string &outText, std::string &outErr ) {
@@ -296,6 +376,12 @@ void Mission_Init( void ) {
 	if ( g_mission.rendererProfile != "vulkan_bake" ) {
 		Cvar_Set( "r_devoGI_prebake", "0" );
 	}
+
+	int64_t seed = 0;
+	if ( doc.contains( "seed" ) && doc["seed"].is_number_integer() ) {
+		seed = doc["seed"].get<int64_t>();
+	}
+	SelectPlayerModelCvar( doc["player"], seed );
 
 	Com_Printf( "Mission_Init: loaded mission '%s' (template '%s', autoQuit=%d)\n",
 		g_mission.missionId.c_str(), g_mission.templateId.c_str(), g_mission.autoQuit ? 1 : 0 );

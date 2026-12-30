@@ -11640,6 +11640,9 @@ void UI_Init( qboolean inGameLoad ) {
 	UI_BuildQ3Model_List();
 
 	uiInfo.uiDC.cursor	= trap->R_RegisterShaderNoMip( "menu/art/3_cursor2" );
+	if ( !uiInfo.uiDC.Assets.cursor ) {
+		uiInfo.uiDC.Assets.cursor = uiInfo.uiDC.cursor;
+	}
 	uiInfo.uiDC.whiteShader = trap->R_RegisterShaderNoMip( "white" );
 
 	AssetCache();
@@ -11668,6 +11671,11 @@ void UI_Init( qboolean inGameLoad ) {
 	UI_LoadMenus(menuSet, qtrue);
 	UI_LoadMenus("ui/jampingame.txt", qtrue);
 #endif
+
+	if ( !uiInfo.uiDC.Assets.cursor ) {
+		qhandle_t fallbackCursor = trap->R_RegisterShaderNoMip( "cursor" );
+		uiInfo.uiDC.Assets.cursor = fallbackCursor ? fallbackCursor : uiInfo.uiDC.cursor;
+	}
 
 	{
 		char buf[MAX_NETNAME] = {0};
@@ -11761,7 +11769,20 @@ void UI_Refresh( int realtime )
 	// draw cursor
 	UI_SetColor( NULL );
 	if (Menu_Count() > 0 && (trap->Key_GetCatcher() & KEYCATCH_UI)) {
-		UI_DrawHandlePic(uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory, 40.0f * uiInfo.uiDC.widthRatioCoef, 40.0f, uiInfo.uiDC.Assets.cursor);
+		qhandle_t cursorShader = uiInfo.uiDC.Assets.cursor ? uiInfo.uiDC.Assets.cursor : uiInfo.uiDC.cursor;
+		if ( cursorShader ) {
+			UI_DrawHandlePic(uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory, 40.0f * uiInfo.uiDC.widthRatioCoef, 40.0f, cursorShader);
+		} else if ( uiInfo.uiDC.whiteShader ) {
+			vec4_t cursorFill = { 1.0f, 1.0f, 1.0f, 0.95f };
+			vec4_t cursorOutline = { 0.0f, 0.0f, 0.0f, 0.9f };
+			float cx = uiInfo.uiDC.cursorx;
+			float cy = uiInfo.uiDC.cursory;
+			float rx = uiInfo.uiDC.widthRatioCoef > 0.0f ? uiInfo.uiDC.widthRatioCoef : 1.0f;
+			UI_FillRect(cx - 1.0f * rx, cy - 1.0f, 12.0f * rx, 4.0f, cursorOutline);
+			UI_FillRect(cx - 1.0f * rx, cy - 1.0f, 4.0f * rx, 12.0f, cursorOutline);
+			UI_FillRect(cx, cy, 10.0f * rx, 2.0f, cursorFill);
+			UI_FillRect(cx, cy, 2.0f * rx, 10.0f, cursorFill);
+		}
 		//UI_DrawHandlePic( uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory, 48, 48, uiInfo.uiDC.Assets.cursor);
 	}
 
@@ -11905,18 +11926,41 @@ void UI_MouseEvent( int dx, int dy )
 	uiInfo.uiDC.cursorx += dx / uiInfo.uiDC.xscale;
 	if (uiInfo.uiDC.cursorx < 0)
 		uiInfo.uiDC.cursorx = 0;
-	else if (uiInfo.uiDC.cursorx > SCREEN_WIDTH)
-		uiInfo.uiDC.cursorx = SCREEN_WIDTH;
+	else if (uiInfo.uiDC.cursorx > SCREEN_WIDTH - 2)
+		uiInfo.uiDC.cursorx = SCREEN_WIDTH - 2;
 
 	uiInfo.uiDC.cursory += dy / uiInfo.uiDC.yscale;
 	if (uiInfo.uiDC.cursory < 0)
 		uiInfo.uiDC.cursory = 0;
-	else if (uiInfo.uiDC.cursory > SCREEN_HEIGHT)
-		uiInfo.uiDC.cursory = SCREEN_HEIGHT;
+	else if (uiInfo.uiDC.cursory > SCREEN_HEIGHT - 2)
+		uiInfo.uiDC.cursory = SCREEN_HEIGHT - 2;
 
 	if (Menu_Count() > 0) {
 		//menuDef_t *menu = Menu_GetFocused();
 		//Menu_HandleMouseMove(menu, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory);
+		Display_MouseMove(NULL, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory);
+	}
+}
+
+void UI_MouseAbsEvent( int x, int y )
+{
+	if (uiInfo.uiDC.xscale > 0.0f) {
+		uiInfo.uiDC.cursorx = (float)x / uiInfo.uiDC.xscale;
+	}
+	if (uiInfo.uiDC.cursorx < 0)
+		uiInfo.uiDC.cursorx = 0;
+	else if (uiInfo.uiDC.cursorx > SCREEN_WIDTH - 2)
+		uiInfo.uiDC.cursorx = SCREEN_WIDTH - 2;
+
+	if (uiInfo.uiDC.yscale > 0.0f) {
+		uiInfo.uiDC.cursory = (float)y / uiInfo.uiDC.yscale;
+	}
+	if (uiInfo.uiDC.cursory < 0)
+		uiInfo.uiDC.cursory = 0;
+	else if (uiInfo.uiDC.cursory > SCREEN_HEIGHT - 2)
+		uiInfo.uiDC.cursory = SCREEN_HEIGHT - 2;
+
+	if (Menu_Count() > 0) {
 		Display_MouseMove(NULL, uiInfo.uiDC.cursorx, uiInfo.uiDC.cursory);
 	}
 }
@@ -12347,6 +12391,7 @@ Q_EXPORT uiExport_t* QDECL GetModuleAPI( int apiVersion, uiImport_t *import )
 	uie.DrawConnectScreen	= UI_DrawConnectScreen;
 	uie.MenuReset			= Menu_Reset;
 	uie.CvarHelp			= UI_CvarHelp;
+	uie.MouseAbsEvent		= UI_MouseAbsEvent;
 
 	return &uie;
 }

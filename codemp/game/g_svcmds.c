@@ -1658,6 +1658,7 @@ svcmd_t svcmds[] = {
 	{ "listip",						Svcmd_ListIP_f,						qfalse },
 
 	{ "mission_abort",				Svcmd_MissionAbort_f,				qfalse },
+	{ "mission_advance",			Svcmd_MissionAdvance_f,				qfalse },
 	{ "mission_complete",			Svcmd_MissionComplete_f,			qfalse },
 	{ "mission_fail",				Svcmd_MissionFail_f,				qfalse },
 	{ "mission_status",				Svcmd_MissionStatus_f,				qfalse },

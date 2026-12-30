@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "mission_id": "op_sabotage_0001",
+  "seed": 246813579,
+  "mission_type": "sabotage",
+  "map": {
+    "template_id": "facility_outpost_01",
+    "biome_theme": "temperate_industrial",
+    "facility_tier": 2,
+    "active_sectors": ["sector_reactor", "sector_dock"],
+    "time_limit_sec": 600
+  },
+  "player": {
+    "faction_id": "faction_attacker",
+    "archetype_id": "operative_demo",
+    "model": "models/players/operative_a",
+    "skin": "default",
+    "health": 100,
+    "armor": 75,
+    "spawn_tag": "entry_dock_west",
+    "weapons": ["weapon_sidearm", "weapon_carbine", "weapon_detonator"],
+    "starting_weapon": "weapon_carbine"
+  },
+  "garrison": {
+    "faction_id": "faction_defender",
+    "difficulty": 1,
+    "initial_alert_state": "patrol",
+    "max_concurrent_npcs": 16,
+    "reinforcement_interval_sec": 15.0,
+    "reinforcement_batch_size": 4,
+    "troop_pool": [
+      { "unit_type_id": "trooper_standard", "count": 12, "behavior": "patrol" },
+      { "unit_type_id": "trooper_heavy",    "count": 4,  "behavior": "guard_objective" }
+    ]
+  },
+  "objectives": [
+    {
+      "id": "obj_destroy_core",
+      "type": "destroy_target",
+      "required": true,
+      "slot_tag": "sabotage_reactor_01",
+      "label": "Destroy Relay Power Core",
+      "params": {
+        "prop_archetype": "reactor_node",
+        "health": 1500,
+        "trigger_alert_on_complete": true
+      }
+    },
+    {
+      "id": "obj_extract",
+      "type": "extract_zone",
+      "required": true,
+      "depends_on": ["obj_destroy_core"],
+      "slot_tag": "extract_dock_west",
+      "label": "Return to Extraction Point",
+      "params": {
+        "hold_duration_sec": 2.0
+      }
+    }
+  ],
+  "runtime": {
+    "result_output_path": "/tmp/rebeljk_p3_sabotage_result.json",
+    "auto_quit_on_end": true,
+    "end_screen_delay_sec": 0.0,
+    "renderer_profile": "vulkan_high"
+  }
+}

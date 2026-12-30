@@ -1,17 +1,53 @@
-// g_mission.c -- Phase 1 generic mission lifecycle stub and result reporting
+// g_mission.c -- Phase 3 generic mission state machine, objectives, extraction & HUD sync
 
-#include "g_local.h"
+#include "b_local.h"
 #include "g_mission.h"
 #include "g_garrison.h"
+
+extern void ChangeWeapon( gentity_t *ent, int newWeapon );
+
+#define MISSION_INTERACT_RANGE_SQ	(104.0f * 104.0f)
+#define MISSION_EXTRACT_RANGE_SQ	(128.0f * 128.0f)
+#define MISSION_ESCORT_RANGE_SQ		(240.0f * 240.0f)
+#define MISSION_SPAWN_DELAY_MS		500
+#define MISSION_HUD_UPDATE_MS		200
+#define MISSION_HUD_MAX_OBJS		8
+
+typedef enum vipCaptureState_e {
+	VIP_NONE = 0,
+	VIP_HOSTILE,
+	VIP_SUBDUED,
+	VIP_ESCORTING,
+	VIP_EXTRACTED,
+	VIP_KILLED
+} vipCaptureState_t;
+
+typedef struct missionObjRuntime_s {
+	qboolean			spawned;
+	qboolean			hasAnchor;
+	qboolean			alertOnStartFired;
+	vec3_t				origin;
+	vec3_t				angles;
+	int					entityNum;		/* -1 if none */
+	double				holdElapsed;
+	int					maxHealth;
+	vipCaptureState_t	vipState;
+} missionObjRuntime_t;
 
 typedef struct missionState_s {
 	qboolean			active;
 	qboolean			finalized;
+	qboolean			objsSpawned;
+	qboolean			introShown;
 	qboolean			quitScheduled;
 	int					quitAtTime;
 	int					startTimeMs;
+	int					lastHudUpdateMs;
+	int					lastFrameMs;
+	int					hudDirty;
 	missionManifest_t	manifest;
 	missionResult_t		result;
+	missionObjRuntime_t	objRt[MISSION_MAX_OBJECTIVES];
 } missionState_t;
 
 static missionState_t g_missionState;
@@ -35,6 +71,346 @@ static const char *G_Mission_StatusName( missionStatus_t s ) {
 		case MISSION_STATUS_ERROR:   return "error";
 		default:                     return "error";
 	}
+}
+
+static const char *G_Mission_RoleForObjType( missionObjType_t t ) {
+	switch ( t ) {
+		case MISSION_OBJ_HACK_TERMINAL:  return "terminal_slot";
+		case MISSION_OBJ_CAPTURE_TARGET: return "target_slot";
+		case MISSION_OBJ_DESTROY_TARGET: return "sabotage_slot";
+		case MISSION_OBJ_EXTRACT_ZONE:   return "extract_zone";
+		default:                         return "";
+	}
+}
+
+static int G_Mission_ObjTypeCode( missionObjType_t t ) {
+	switch ( t ) {
+		case MISSION_OBJ_HACK_TERMINAL:  return 1;
+		case MISSION_OBJ_CAPTURE_TARGET: return 2;
+		case MISSION_OBJ_DESTROY_TARGET: return 3;
+		case MISSION_OBJ_EXTRACT_ZONE:   return 4;
+		default:                         return 0;
+	}
+}
+
+static int G_Mission_HudStatusCode( void ) {
+	if ( !g_missionState.finalized ) {
+		return 0; /* in progress */
+	}
+	switch ( g_missionState.result.status ) {
+		case MISSION_STATUS_VICTORY: return 1;
+		case MISSION_STATUS_DEFEAT:  return 2;
+		case MISSION_STATUS_ABORTED: return 3;
+		case MISSION_STATUS_ERROR:   return 4;
+		default:                     return 4;
+	}
+}
+
+static void G_Mission_SanitizeLabel( const char *in, char *out, size_t outSize ) {
+	size_t i = 0;
+	if ( !out || outSize == 0 ) {
+		return;
+	}
+	while ( in && in[i] && i + 1 < outSize ) {
+		char c = in[i];
+		if ( c == '|' || c == '~' || c == '\n' || c == '\r' ) {
+			c = ' ';
+		}
+		out[i] = c;
+		i++;
+	}
+	out[i] = '\0';
+}
+
+static void G_Mission_PublishHudState( qboolean force ) {
+	char cs[MAX_STRING_CHARS];
+	char safeLabel[48];
+	int timeLeft = -1;
+	int count;
+	int i;
+	int hasTarget = 0;
+	int tx = 0, ty = 0, tz = 0;
+	int activeObjType = 0;
+
+	if ( !g_missionState.active ) {
+		return;
+	}
+	if ( !force && !g_missionState.hudDirty && ( level.time - g_missionState.lastHudUpdateMs ) < MISSION_HUD_UPDATE_MS ) {
+		return;
+	}
+
+	g_missionState.lastHudUpdateMs = level.time;
+	g_missionState.hudDirty = 0;
+
+	if ( g_missionState.manifest.map.time_limit_sec > 0.0 ) {
+		double elapsed = ( level.time >= g_missionState.startTimeMs )
+			? (double)( level.time - g_missionState.startTimeMs ) / 1000.0
+			: 0.0;
+		double rem = g_missionState.manifest.map.time_limit_sec - elapsed;
+		timeLeft = ( rem > 0.0 ) ? (int)rem : 0;
+	}
+
+	count = g_missionState.result.objective_count;
+	if ( count > MISSION_HUD_MAX_OBJS ) {
+		count = MISSION_HUD_MAX_OBJS;
+	}
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		const missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		const missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+		if ( out->status == MISSION_OBJ_ACTIVE ) {
+			if ( rt->entityNum >= 0 && g_entities[rt->entityNum].inuse ) {
+				tx = (int)g_entities[rt->entityNum].r.currentOrigin[0];
+				ty = (int)g_entities[rt->entityNum].r.currentOrigin[1];
+				tz = (int)g_entities[rt->entityNum].r.currentOrigin[2];
+				hasTarget = 1;
+				activeObjType = G_Mission_ObjTypeCode( def->type );
+				break;
+			} else if ( rt->hasAnchor ) {
+				tx = (int)rt->origin[0];
+				ty = (int)rt->origin[1];
+				tz = (int)rt->origin[2];
+				hasTarget = 1;
+				activeObjType = G_Mission_ObjTypeCode( def->type );
+				break;
+			}
+		}
+	}
+
+	Com_sprintf( cs, sizeof( cs ), "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+		G_Mission_HudStatusCode(),
+		G_Garrison_IsAlertRaised() ? 1 : 0,
+		timeLeft,
+		G_Garrison_GetActiveCount(),
+		G_Garrison_GetPoolCount(),
+		hasTarget, tx, ty, tz, activeObjType,
+		count );
+
+	for ( i = 0; i < count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		const missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+		int pct = (int)( out->progress * 100.0 + 0.5 );
+		if ( pct < 0 ) pct = 0;
+		if ( pct > 100 ) pct = 100;
+		G_Mission_SanitizeLabel( def->label[0] ? def->label : def->id, safeLabel, sizeof( safeLabel ) );
+		Q_strcat( cs, sizeof( cs ), va( "|%d~%d~%d~%s",
+			G_Mission_ObjTypeCode( def->type ),
+			(int)out->status,
+			pct,
+			safeLabel ) );
+	}
+
+	trap->SetConfigstring( CS_MISSION_STATE, cs );
+}
+
+static int G_Mission_FindObjIndexById( const char *id ) {
+	int i;
+	if ( !id || !id[0] ) {
+		return -1;
+	}
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		if ( !Q_stricmp( g_missionState.manifest.objectives[i].id, id ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static double G_Mission_ElapsedSec( void ) {
+	int ms = level.time - g_missionState.startTimeMs;
+	return ( ms > 0 ) ? ( (double)ms / 1000.0 ) : 0.0;
+}
+
+static void G_Mission_MarkObjCompleted( int idx ) {
+	missionObjOutcome_t *out;
+	if ( idx < 0 || idx >= g_missionState.result.objective_count ) {
+		return;
+	}
+	out = &g_missionState.result.objectives[idx];
+	if ( out->status == MISSION_OBJ_COMPLETED ) {
+		return;
+	}
+	out->status = MISSION_OBJ_COMPLETED;
+	out->progress = 1.0;
+	out->has_completed_at = 1;
+	out->completed_at_sec = G_Mission_ElapsedSec();
+	g_missionState.hudDirty = 1;
+	trap->Print( "=== Objective Completed: %s ===\n", out->id );
+}
+
+static qboolean G_Mission_AreDepsReady( int objIdx ) {
+	const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[objIdx];
+	int d;
+
+	for ( d = 0; d < def->depends_on_count; ++d ) {
+		int depIdx = G_Mission_FindObjIndexById( def->depends_on[d] );
+		if ( depIdx < 0 ) {
+			continue;
+		}
+		if ( g_missionState.result.objectives[depIdx].status == MISSION_OBJ_COMPLETED ) {
+			continue;
+		}
+		/* Extract zone activates once any escorted capture target is secured & following */
+		if ( def->type == MISSION_OBJ_EXTRACT_ZONE &&
+			g_missionState.manifest.objectives[depIdx].type == MISSION_OBJ_CAPTURE_TARGET &&
+			g_missionState.manifest.objectives[depIdx].require_escort &&
+			g_missionState.objRt[depIdx].vipState == VIP_ESCORTING ) {
+			continue;
+		}
+		return qfalse;
+	}
+	return qtrue;
+}
+
+static void G_Mission_UpdateDependencies( void ) {
+	int i;
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+		if ( out->status == MISSION_OBJ_PENDING && G_Mission_AreDepsReady( i ) ) {
+			out->status = MISSION_OBJ_ACTIVE;
+			g_missionState.hudDirty = 1;
+			trap->Print( "=== Objective Active: %s ===\n", out->id );
+		}
+	}
+}
+
+static qboolean G_Mission_ResolveObjectiveAnchor( int objIdx, vec3_t outOrigin, vec3_t outAngles ) {
+	const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[objIdx];
+	const char *role = G_Mission_RoleForObjType( def->type );
+	int count = G_Mission_GetMarkerCount();
+	int i;
+
+	/* 1. Exact role + slot_tag match */
+	if ( def->slot_tag[0] ) {
+		for ( i = 0; i < count; ++i ) {
+			const missionMarker_t *m = G_Mission_GetMarker( i );
+			if ( m && !Q_stricmp( m->role, role ) && !Q_stricmp( m->tag, def->slot_tag ) ) {
+				VectorCopy( m->origin, outOrigin );
+				VectorCopy( m->angles, outAngles );
+				return qtrue;
+			}
+		}
+	}
+
+	/* 2. First marker matching role */
+	for ( i = 0; i < count; ++i ) {
+		const missionMarker_t *m = G_Mission_GetMarker( i );
+		if ( m && !Q_stricmp( m->role, role ) ) {
+			VectorCopy( m->origin, outOrigin );
+			VectorCopy( m->angles, outAngles );
+			return qtrue;
+		}
+	}
+
+	/* 3. Stock-map fallback anchor (pick distinct slot from player spawn) */
+	if ( G_Garrison_GetFallbackAnchorCount() > 0 ) {
+		int fbIdx = ( objIdx + 1 ) % G_Garrison_GetFallbackAnchorCount();
+		return G_Garrison_GetFallbackAnchor( fbIdx, outOrigin, outAngles );
+	}
+
+	return qfalse;
+}
+
+static void G_Mission_SabotageDie( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int damage, int mod ) {
+	int i;
+	(void)inflictor;
+	(void)attacker;
+	(void)damage;
+	(void)mod;
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		if ( g_missionState.objRt[i].entityNum == self->s.number ) {
+			const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+			G_AddEvent( self, EV_MISSILE_MISS, 0 );
+			G_Mission_MarkObjCompleted( i );
+			if ( def->trigger_alert_on_complete ) {
+				G_Garrison_RaiseAlert( self->r.currentOrigin );
+			}
+			g_missionState.objRt[i].entityNum = -1;
+			break;
+		}
+	}
+
+	G_FreeEntity( self );
+}
+
+static void G_Mission_SpawnObjectives( void ) {
+	int i;
+	if ( g_missionState.objsSpawned ) {
+		return;
+	}
+	g_missionState.objsSpawned = qtrue;
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		gentity_t *ent = NULL;
+
+		rt->entityNum = -1;
+		rt->hasAnchor = G_Mission_ResolveObjectiveAnchor( i, rt->origin, rt->angles );
+		if ( !rt->hasAnchor ) {
+			trap->Print( S_COLOR_YELLOW "G_Mission: no anchor found for objective '%s'\n", def->id );
+			continue;
+		}
+
+		if ( def->type == MISSION_OBJ_HACK_TERMINAL ) {
+			ent = G_Spawn( qtrue );
+			if ( ent ) {
+				ent->classname = "mission_terminal";
+				ent->s.eType = ET_GENERAL;
+				ent->s.eFlags |= EF_RADAROBJECT;
+				ent->s.constantLight = ( 64 | ( 220 << 8 ) | ( 255 << 16 ) | ( 48 << 24 ) );
+				ent->r.svFlags |= SVF_PLAYER_USABLE;
+				ent->r.contents = CONTENTS_SOLID;
+				VectorSet( ent->r.mins, -18, -18, 0 );
+				VectorSet( ent->r.maxs, 18, 18, 52 );
+				G_SetOrigin( ent, rt->origin );
+				VectorCopy( rt->angles, ent->s.angles );
+				trap->LinkEntity( (sharedEntity_t *)ent );
+				rt->entityNum = ent->s.number;
+				rt->spawned = qtrue;
+			}
+		} else if ( def->type == MISSION_OBJ_DESTROY_TARGET ) {
+			ent = G_Spawn( qtrue );
+			if ( ent ) {
+				int hp = ( def->health > 0 ) ? def->health : 1000;
+				ent->classname = "mission_sabotage_target";
+				ent->s.eType = ET_GENERAL;
+				ent->s.constantLight = ( 255 | ( 96 << 8 ) | ( 32 << 16 ) | ( 48 << 24 ) );
+				ent->takedamage = qtrue;
+				ent->health = hp;
+				ent->maxHealth = hp;
+				ent->die = G_Mission_SabotageDie;
+				ent->r.contents = CONTENTS_SOLID;
+				VectorSet( ent->r.mins, -24, -24, 0 );
+				VectorSet( ent->r.maxs, 24, 24, 64 );
+				G_SetOrigin( ent, rt->origin );
+				VectorCopy( rt->angles, ent->s.angles );
+				trap->LinkEntity( (sharedEntity_t *)ent );
+				rt->entityNum = ent->s.number;
+				rt->maxHealth = hp;
+				rt->spawned = qtrue;
+			}
+		} else if ( def->type == MISSION_OBJ_CAPTURE_TARGET ) {
+			const char *unitId = def->unit_type_id[0] ? def->unit_type_id : "officer_target";
+			gentity_t *vip = G_Garrison_SpawnSpecialUnit( unitId, rt->origin, rt->angles );
+			if ( vip ) {
+				rt->entityNum = vip->s.number;
+				rt->vipState = VIP_HOSTILE;
+				rt->spawned = qtrue;
+			} else {
+				/* Keep objective trackable even on maps where the special unit template is missing */
+				trap->Print( S_COLOR_YELLOW "G_Mission: VIP spawn failed for '%s' (unit '%s')\n", def->id, unitId );
+				rt->vipState = VIP_HOSTILE;
+				rt->spawned = qtrue;
+			}
+		} else if ( def->type == MISSION_OBJ_EXTRACT_ZONE ) {
+			rt->spawned = qtrue;
+		}
+	}
+
+	g_missionState.hudDirty = 1;
 }
 
 static void G_Mission_FlushResult( qboolean triggerQuit ) {
@@ -76,6 +452,9 @@ void G_Mission_Init( void ) {
 	int i;
 
 	memset( &g_missionState, 0, sizeof( g_missionState ) );
+	for ( i = 0; i < MISSION_MAX_OBJECTIVES; ++i ) {
+		g_missionState.objRt[i].entityNum = -1;
+	}
 
 	if ( !trap->Mission_IsActive || !trap->Mission_GetManifestText ) {
 		return;
@@ -98,6 +477,8 @@ void G_Mission_Init( void ) {
 
 	g_missionState.active = qtrue;
 	g_missionState.startTimeMs = level.time;
+	g_missionState.lastFrameMs = level.time;
+	g_missionState.hudDirty = 1;
 
 	/* Initialize result document from manifest */
 	g_missionState.result.schema_version = MISSION_SCHEMA_VERSION;
@@ -129,6 +510,7 @@ void G_Mission_Init( void ) {
 	g_missionState.result.garrison_outcome.remaining_pool = g_missionState.result.garrison_outcome.initial_total;
 
 	G_Garrison_Init( &g_missionState.manifest );
+	G_Mission_PublishHudState( qtrue );
 
 	trap->Print( "=== Mission Loaded: %s | type=%s | template=%s | objectives=%d | garrison_total=%d ===\n",
 		g_missionState.manifest.mission_id,
@@ -138,22 +520,378 @@ void G_Mission_Init( void ) {
 		g_missionState.result.garrison_outcome.initial_total );
 }
 
+void G_Mission_OnClientSpawn( gentity_t *ent ) {
+	int i, count;
+	const missionMarker_t *spawnMarker = NULL;
+
+	if ( !g_missionState.active || !ent || !ent->client || ent->s.number != 0 ) {
+		return;
+	}
+
+	/* Place player at player_spawn marker matching spawn_tag if present */
+	count = G_Mission_GetMarkerCount();
+	for ( i = 0; i < count; ++i ) {
+		const missionMarker_t *m = G_Mission_GetMarker( i );
+		if ( m && !Q_stricmp( m->role, "player_spawn" ) ) {
+			if ( !spawnMarker ) {
+				spawnMarker = m;
+			}
+			if ( g_missionState.manifest.player.spawn_tag[0] &&
+				!Q_stricmp( m->tag, g_missionState.manifest.player.spawn_tag ) ) {
+				spawnMarker = m;
+				break;
+			}
+		}
+	}
+	if ( spawnMarker ) {
+		G_SetOrigin( ent, (float *)spawnMarker->origin );
+		VectorCopy( spawnMarker->origin, ent->client->ps.origin );
+		SetClientViewAngle( ent, (float *)spawnMarker->angles );
+	}
+
+	/* Apply generic loadout overrides */
+	if ( g_missionState.manifest.player.health > 0 ) {
+		ent->health = ent->client->pers.maxHealth =
+			ent->client->ps.stats[STAT_MAX_HEALTH] =
+			ent->client->ps.stats[STAT_HEALTH] = g_missionState.manifest.player.health;
+	}
+	if ( g_missionState.manifest.player.armor >= 0 ) {
+		ent->client->ps.stats[STAT_ARMOR] = g_missionState.manifest.player.armor;
+	}
+
+	if ( g_missionState.manifest.player.weapon_count > 0 ) {
+		int weapBits = 0;
+		int startWeap = G_Garrison_MapWeaponName( g_missionState.manifest.player.starting_weapon );
+		int firstWeap = WP_NONE;
+		for ( i = 0; i < g_missionState.manifest.player.weapon_count; ++i ) {
+			int w = G_Garrison_MapWeaponName( g_missionState.manifest.player.weapons[i] );
+			if ( w > WP_NONE && w < WP_NUM_WEAPONS ) {
+				weapBits |= ( 1 << w );
+				ent->client->ps.ammo[weaponData[w].ammoIndex] = 200;
+				if ( firstWeap == WP_NONE ) {
+					firstWeap = w;
+				}
+			}
+		}
+		if ( firstWeap != WP_NONE ) {
+			ent->client->ps.stats[STAT_WEAPONS] = weapBits;
+			if ( startWeap <= WP_NONE || !( weapBits & ( 1 << startWeap ) ) ) {
+				startWeap = firstWeap;
+			}
+			ent->client->ps.weapon = startWeap;
+			ChangeWeapon( ent, startWeap );
+		}
+	}
+
+	ent->flags &= ~FL_NOTARGET;
+	ent->client->tempSpectate = 0;
+	ent->client->playerTeam = ent->s.teamowner = NPCTEAM_PLAYER;
+	ent->client->enemyTeam = NPCTEAM_ENEMY;
+
+	if ( !g_missionState.introShown ) {
+		const char *firstLabel = "Complete mission objectives";
+		g_missionState.introShown = qtrue;
+		if ( g_missionState.manifest.objective_count > 0 ) {
+			const missionObjectiveDef_t *firstObj = &g_missionState.manifest.objectives[0];
+			firstLabel = firstObj->label[0] ? firstObj->label : firstObj->id;
+		}
+		trap->SendServerCommand( 0, va( "cp \"MISSION ACTIVE\n%s\n\"", firstLabel ) );
+		G_Mission_PublishHudState( qtrue );
+	}
+}
+
+static void G_Mission_CompleteExtraction( int extractIdx ) {
+	missionObjOutcome_t *extOut = &g_missionState.result.objectives[extractIdx];
+	int i;
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		if ( g_missionState.manifest.objectives[i].type == MISSION_OBJ_CAPTURE_TARGET &&
+			g_missionState.objRt[i].vipState == VIP_ESCORTING ) {
+			g_missionState.objRt[i].vipState = VIP_EXTRACTED;
+			if ( extOut->escorted_target_count < MISSION_MAX_ESCORT_TARGETS ) {
+				const char *uid = g_missionState.manifest.objectives[i].unit_type_id[0]
+					? g_missionState.manifest.objectives[i].unit_type_id
+					: "officer_target";
+				Q_strncpyz( extOut->escorted_targets[extOut->escorted_target_count], uid, MISSION_MAX_ID_LEN );
+				extOut->escorted_target_count++;
+			}
+			G_Mission_MarkObjCompleted( i );
+		}
+	}
+
+	G_Mission_MarkObjCompleted( extractIdx );
+	g_missionState.result.player_outcome.extracted = 1;
+}
+
+qboolean G_Mission_TryUse( gentity_t *ent ) {
+	int i;
+	if ( !g_missionState.active || g_missionState.finalized || !ent || ent->s.number != 0 ) {
+		return qfalse;
+	}
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+		if ( out->status != MISSION_OBJ_ACTIVE || !rt->hasAnchor ) {
+			continue;
+		}
+		if ( def->type == MISSION_OBJ_HACK_TERMINAL ) {
+			if ( DistanceSquared( ent->r.currentOrigin, rt->origin ) <= MISSION_INTERACT_RANGE_SQ ) {
+				if ( def->trigger_alert_on_start && !rt->alertOnStartFired ) {
+					rt->alertOnStartFired = qtrue;
+					G_Garrison_RaiseAlert( rt->origin );
+				}
+				return qtrue;
+			}
+		} else if ( def->type == MISSION_OBJ_CAPTURE_TARGET && rt->vipState == VIP_SUBDUED && rt->entityNum >= 0 ) {
+			gentity_t *vip = &g_entities[rt->entityNum];
+			if ( vip->inuse && DistanceSquared( ent->r.currentOrigin, vip->r.currentOrigin ) <= MISSION_INTERACT_RANGE_SQ ) {
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+void G_Mission_OnEntityDamaged( gentity_t *targ, gentity_t *attacker, int take ) {
+	int i;
+	(void)attacker;
+	(void)take;
+
+	if ( !g_missionState.active || g_missionState.finalized || !targ ) {
+		return;
+	}
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+
+		if ( rt->entityNum != targ->s.number ) {
+			continue;
+		}
+
+		if ( def->type == MISSION_OBJ_DESTROY_TARGET && rt->maxHealth > 0 && out->status == MISSION_OBJ_ACTIVE ) {
+			double frac = 1.0 - ( (double)targ->health / (double)rt->maxHealth );
+			if ( frac < 0.0 ) frac = 0.0;
+			if ( frac > 1.0 ) frac = 1.0;
+			out->progress = frac;
+			g_missionState.hudDirty = 1;
+		} else if ( def->type == MISSION_OBJ_CAPTURE_TARGET ) {
+			if ( rt->vipState == VIP_ESCORTING ) {
+				/* Protect escorted VIP from lethal friendly damage once secured */
+				if ( targ->health < 1 ) {
+					targ->health = 1;
+					if ( targ->client ) {
+						targ->client->ps.stats[STAT_HEALTH] = 1;
+					}
+				}
+			} else if ( rt->vipState == VIP_HOSTILE && targ->client ) {
+				int maxHp = ( targ->client->pers.maxHealth > 0 ) ? targ->client->pers.maxHealth : 100;
+				double pct = ( def->subdue_hp_pct > 0.0 && def->subdue_hp_pct < 1.0 ) ? def->subdue_hp_pct : 0.25;
+				int threshold = (int)( (double)maxHp * pct );
+				if ( threshold < 1 ) threshold = 1;
+
+				if ( targ->health <= threshold && !def->allow_lethal ) {
+					targ->health = threshold;
+					targ->client->ps.stats[STAT_HEALTH] = threshold;
+					targ->client->ps.stats[STAT_WEAPONS] = 0;
+					targ->client->ps.weapon = WP_NONE;
+					targ->client->playerTeam = targ->s.teamowner = NPCTEAM_NEUTRAL;
+					targ->client->enemyTeam = NPCTEAM_FREE;
+					if ( targ->NPC ) {
+						targ->NPC->behaviorState = targ->NPC->defaultBehavior = BS_WAIT;
+					}
+					rt->vipState = VIP_SUBDUED;
+					out->progress = 0.5;
+					g_missionState.hudDirty = 1;
+					trap->Print( "=== Capture Target Subdued: %s (use to secure) ===\n", out->id );
+				}
+			}
+		}
+	}
+}
+
+void G_Mission_OnEntityKilled( gentity_t *self, gentity_t *attacker ) {
+	int i;
+	(void)attacker;
+
+	if ( !g_missionState.active || g_missionState.finalized || !self ) {
+		return;
+	}
+
+	if ( self->s.number == 0 ) {
+		G_Mission_Finish( MISSION_STATUS_DEFEAT, "player_killed", qfalse );
+		return;
+	}
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+
+		if ( def->type == MISSION_OBJ_CAPTURE_TARGET && rt->entityNum == self->s.number ) {
+			rt->vipState = VIP_KILLED;
+			if ( !def->allow_lethal ) {
+				out->status = MISSION_OBJ_FAILED;
+				g_missionState.hudDirty = 1;
+				G_Mission_Finish( MISSION_STATUS_DEFEAT, "capture_target_killed", qfalse );
+			} else {
+				G_Mission_MarkObjCompleted( i );
+			}
+			return;
+		}
+	}
+}
+
+static void G_Mission_CheckAllComplete( void ) {
+	int i;
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		if ( g_missionState.manifest.objectives[i].required &&
+			g_missionState.result.objectives[i].status != MISSION_OBJ_COMPLETED ) {
+			return;
+		}
+	}
+	G_Mission_Finish( MISSION_STATUS_VICTORY, "all_required_objectives_completed", qfalse );
+}
+
 void G_Mission_RunFrame( void ) {
+	gentity_t *player = &g_entities[0];
+	qboolean hasLivePlayer = ( player->inuse && player->client && player->health > 0 );
+	qboolean holdingUse = ( hasLivePlayer && ( player->client->pers.cmd.buttons & BUTTON_USE ) ) ? qtrue : qfalse;
+	double dtSec;
+	int i;
+
 	if ( !g_missionState.active ) {
+		return;
+	}
+
+	dtSec = (double)( level.time - g_missionState.lastFrameMs ) / 1000.0;
+	if ( dtSec < 0.0 ) dtSec = 0.0;
+	if ( dtSec > 0.25 ) dtSec = 0.25;
+	g_missionState.lastFrameMs = level.time;
+
+	if ( g_missionState.quitScheduled && level.time >= g_missionState.quitAtTime ) {
+		g_missionState.quitScheduled = qfalse;
+		G_Mission_FlushResult( qtrue );
 		return;
 	}
 
 	G_Garrison_RunFrame();
 
-	if ( g_missionState.quitScheduled && level.time >= g_missionState.quitAtTime ) {
-		g_missionState.quitScheduled = qfalse;
-		G_Mission_FlushResult( qtrue );
+	if ( g_missionState.finalized ) {
+		G_Mission_PublishHudState( qfalse );
+		return;
 	}
+
+	if ( !g_missionState.objsSpawned && ( level.time - g_missionState.startTimeMs ) >= MISSION_SPAWN_DELAY_MS ) {
+		G_Mission_SpawnObjectives();
+	}
+
+	if ( g_missionState.manifest.map.time_limit_sec > 0.0 &&
+		G_Mission_ElapsedSec() >= g_missionState.manifest.map.time_limit_sec ) {
+		G_Mission_Finish( MISSION_STATUS_DEFEAT, "time_limit_expired", qfalse );
+		return;
+	}
+
+	G_Mission_UpdateDependencies();
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+
+		if ( out->status != MISSION_OBJ_ACTIVE ) {
+			continue;
+		}
+
+		if ( def->type == MISSION_OBJ_HACK_TERMINAL && rt->hasAnchor && hasLivePlayer ) {
+			if ( holdingUse && DistanceSquared( player->r.currentOrigin, rt->origin ) <= MISSION_INTERACT_RANGE_SQ ) {
+				double dur = ( def->hack_duration_sec > 0.1 ) ? def->hack_duration_sec : 10.0;
+				if ( def->trigger_alert_on_start && !rt->alertOnStartFired ) {
+					rt->alertOnStartFired = qtrue;
+					G_Garrison_RaiseAlert( rt->origin );
+				}
+				rt->holdElapsed += dtSec;
+				out->progress = rt->holdElapsed / dur;
+				if ( out->progress >= 1.0 ) {
+					G_Mission_MarkObjCompleted( i );
+					if ( def->trigger_alert_on_complete ) {
+						G_Garrison_RaiseAlert( rt->origin );
+					}
+				} else {
+					g_missionState.hudDirty = 1;
+				}
+			}
+		} else if ( def->type == MISSION_OBJ_CAPTURE_TARGET && rt->entityNum >= 0 ) {
+			gentity_t *vip = &g_entities[rt->entityNum];
+			if ( !vip->inuse ) {
+				continue;
+			}
+			if ( rt->vipState == VIP_SUBDUED && holdingUse && hasLivePlayer &&
+				DistanceSquared( player->r.currentOrigin, vip->r.currentOrigin ) <= MISSION_INTERACT_RANGE_SQ ) {
+				double dur = ( def->secure_duration_sec > 0.1 ) ? def->secure_duration_sec : 3.0;
+				rt->holdElapsed += dtSec;
+				if ( rt->holdElapsed >= dur ) {
+					if ( def->require_escort ) {
+						rt->vipState = VIP_ESCORTING;
+						out->progress = 0.8;
+						vip->client->playerTeam = vip->s.teamowner = NPCTEAM_PLAYER;
+						vip->client->enemyTeam = NPCTEAM_ENEMY;
+						if ( vip->NPC ) {
+							vip->NPC->behaviorState = vip->NPC->defaultBehavior = BS_FOLLOW_LEADER;
+							vip->NPC->goalEntity = player;
+						}
+						g_missionState.hudDirty = 1;
+						trap->Print( "=== Capture Target Secured: escort %s to extraction ===\n", out->id );
+					} else {
+						rt->vipState = VIP_EXTRACTED;
+						G_Mission_MarkObjCompleted( i );
+					}
+				} else {
+					out->progress = 0.5 + 0.3 * ( rt->holdElapsed / dur );
+					g_missionState.hudDirty = 1;
+				}
+			} else if ( rt->vipState == VIP_ESCORTING && hasLivePlayer && vip->NPC ) {
+				vip->NPC->goalEntity = player;
+			}
+		} else if ( def->type == MISSION_OBJ_EXTRACT_ZONE && rt->hasAnchor && hasLivePlayer ) {
+			if ( DistanceSquared( player->r.currentOrigin, rt->origin ) <= MISSION_EXTRACT_RANGE_SQ ) {
+				qboolean allVipsPresent = qtrue;
+				int j;
+				for ( j = 0; j < g_missionState.manifest.objective_count; ++j ) {
+					if ( g_missionState.manifest.objectives[j].type == MISSION_OBJ_CAPTURE_TARGET &&
+						g_missionState.objRt[j].vipState == VIP_ESCORTING ) {
+						gentity_t *vip = &g_entities[g_missionState.objRt[j].entityNum];
+						if ( !vip->inuse || DistanceSquared( vip->r.currentOrigin, rt->origin ) > MISSION_ESCORT_RANGE_SQ ) {
+							allVipsPresent = qfalse;
+							break;
+						}
+					}
+				}
+
+				if ( allVipsPresent ) {
+					double dur = ( def->hold_duration_sec > 0.1 ) ? def->hold_duration_sec : 2.0;
+					rt->holdElapsed += dtSec;
+					out->progress = rt->holdElapsed / dur;
+					if ( out->progress >= 1.0 ) {
+						G_Mission_CompleteExtraction( i );
+					} else {
+						g_missionState.hudDirty = 1;
+					}
+				}
+			}
+		}
+	}
+
+	G_Mission_UpdateDependencies();
+	G_Mission_CheckAllComplete();
+	G_Mission_PublishHudState( qfalse );
 }
 
 void G_Mission_Finish( missionStatus_t status, const char *endReason, qboolean immediateQuit ) {
 	int elapsedMs;
-	int i;
 
 	if ( !g_missionState.active || g_missionState.finalized ) {
 		return;
@@ -170,16 +908,7 @@ void G_Mission_Finish( missionStatus_t status, const char *endReason, qboolean i
 	g_missionState.result.duration_sec = (double)elapsedMs / 1000.0;
 
 	G_Mission_SnapshotPlayer();
-	if ( status == MISSION_STATUS_VICTORY ) {
-		g_missionState.result.player_outcome.extracted = 1;
-		for ( i = 0; i < g_missionState.result.objective_count; ++i ) {
-			missionObjOutcome_t *o = &g_missionState.result.objectives[i];
-			o->status = MISSION_OBJ_COMPLETED;
-			o->progress = 1.0;
-			o->has_completed_at = 1;
-			o->completed_at_sec = g_missionState.result.duration_sec;
-		}
-	}
+	G_Mission_PublishHudState( qtrue );
 
 	trap->Print( "=== Mission Ended: %s | status=%s | reason=%s | duration=%.2fs ===\n",
 		g_missionState.manifest.mission_id,
@@ -203,9 +932,8 @@ void G_Mission_OnAlertRaised( void ) {
 	}
 	g_missionState.result.telemetry.alert_raised = 1;
 	g_missionState.result.telemetry.has_alert_raised_at = 1;
-	g_missionState.result.telemetry.alert_raised_at_sec = ( level.time >= g_missionState.startTimeMs )
-		? (double)( level.time - g_missionState.startTimeMs ) / 1000.0
-		: 0.0;
+	g_missionState.result.telemetry.alert_raised_at_sec = G_Mission_ElapsedSec();
+	g_missionState.hudDirty = 1;
 }
 
 void G_Mission_Shutdown( int restart ) {
@@ -216,33 +944,111 @@ void G_Mission_Shutdown( int restart ) {
 	g_missionState.finalized = qtrue;
 	g_missionState.result.status = MISSION_STATUS_ABORTED;
 	Q_strncpyz( g_missionState.result.end_reason, "server_shutdown", sizeof( g_missionState.result.end_reason ) );
-	g_missionState.result.duration_sec = ( level.time >= g_missionState.startTimeMs )
-		? (double)( level.time - g_missionState.startTimeMs ) / 1000.0
-		: 0.0;
+	g_missionState.result.duration_sec = G_Mission_ElapsedSec();
 	G_Mission_SnapshotPlayer();
 	G_Mission_FlushResult( qfalse );
 }
 
 void Svcmd_MissionStatus_f( void ) {
+	int i;
 	if ( !g_missionState.active ) {
 		trap->Print( "No active mission manifest.\n" );
 		return;
 	}
 
-	trap->Print( "Mission '%s' | type=%s | template=%s | objectives=%d | garrison_initial=%d | finalized=%d\n",
+	trap->Print( "Mission '%s' | type=%s | template=%s | objectives=%d | alert=%d | finalized=%d\n",
 		g_missionState.manifest.mission_id,
 		G_Mission_TypeName( g_missionState.manifest.mission_type ),
 		g_missionState.manifest.map.template_id,
 		g_missionState.manifest.objective_count,
-		g_missionState.result.garrison_outcome.initial_total,
+		G_Garrison_IsAlertRaised() ? 1 : 0,
 		g_missionState.finalized ? 1 : 0 );
+
+	for ( i = 0; i < g_missionState.result.objective_count; ++i ) {
+		const missionObjOutcome_t *o = &g_missionState.result.objectives[i];
+		trap->Print( "  [%d] %s status=%d progress=%.0f%%\n", i, o->id, (int)o->status, o->progress * 100.0 );
+	}
+}
+
+void Svcmd_MissionAdvance_f( void ) {
+	int i;
+	if ( !g_missionState.active || g_missionState.finalized ) {
+		trap->Print( "No active unfinalized mission.\n" );
+		return;
+	}
+
+	G_Mission_UpdateDependencies();
+
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+		missionObjRuntime_t *rt = &g_missionState.objRt[i];
+		missionObjOutcome_t *out = &g_missionState.result.objectives[i];
+
+		if ( out->status != MISSION_OBJ_ACTIVE ) {
+			continue;
+		}
+
+		if ( def->type == MISSION_OBJ_HACK_TERMINAL ) {
+			if ( def->trigger_alert_on_start && !rt->alertOnStartFired ) {
+				rt->alertOnStartFired = qtrue;
+				G_Garrison_RaiseAlert( rt->origin );
+			}
+			G_Mission_MarkObjCompleted( i );
+			if ( def->trigger_alert_on_complete ) {
+				G_Garrison_RaiseAlert( rt->origin );
+			}
+			break;
+		} else if ( def->type == MISSION_OBJ_CAPTURE_TARGET ) {
+			if ( rt->vipState == VIP_HOSTILE || rt->vipState == VIP_NONE ) {
+				rt->vipState = VIP_SUBDUED;
+				out->progress = 0.5;
+				g_missionState.hudDirty = 1;
+				trap->Print( "=== [advance] Capture target subdued: %s ===\n", out->id );
+				break;
+			} else if ( rt->vipState == VIP_SUBDUED ) {
+				if ( def->require_escort ) {
+					rt->vipState = VIP_ESCORTING;
+					out->progress = 0.8;
+					g_missionState.hudDirty = 1;
+					trap->Print( "=== [advance] Capture target secured for escort: %s ===\n", out->id );
+					break;
+				} else {
+					rt->vipState = VIP_EXTRACTED;
+					G_Mission_MarkObjCompleted( i );
+					break;
+				}
+			}
+		} else if ( def->type == MISSION_OBJ_DESTROY_TARGET ) {
+			G_Mission_MarkObjCompleted( i );
+			if ( def->trigger_alert_on_complete ) {
+				G_Garrison_RaiseAlert( rt->origin );
+			}
+			if ( rt->entityNum >= 0 && g_entities[rt->entityNum].inuse ) {
+				G_FreeEntity( &g_entities[rt->entityNum] );
+				rt->entityNum = -1;
+			}
+			break;
+		} else if ( def->type == MISSION_OBJ_EXTRACT_ZONE ) {
+			G_Mission_CompleteExtraction( i );
+			break;
+		}
+	}
+
+	G_Mission_UpdateDependencies();
+	G_Mission_CheckAllComplete();
+	G_Mission_PublishHudState( qtrue );
 }
 
 void Svcmd_MissionComplete_f( void ) {
+	int i;
 	if ( !g_missionState.active ) {
 		trap->Print( "No active mission manifest.\n" );
 		return;
 	}
+	for ( i = 0; i < g_missionState.result.objective_count; ++i ) {
+		G_Mission_MarkObjCompleted( i );
+	}
+	g_missionState.result.player_outcome.extracted = 1;
 	G_Mission_Finish( MISSION_STATUS_VICTORY, "stub_console_complete", qtrue );
 }
 

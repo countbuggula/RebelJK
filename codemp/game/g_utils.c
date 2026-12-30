@@ -1821,6 +1821,10 @@ void TryUse( gentity_t *ent )
 		return;
 	}
 
+	if ( G_Mission_TryUse( ent ) ) {
+		return;
+	}
+
 	if (ent->s.number < MAX_CLIENTS && ent->client && ent->client->ps.m_iVehicleNum)
 	{
 		gentity_t *currentVeh = &g_entities[ent->client->ps.m_iVehicleNum];

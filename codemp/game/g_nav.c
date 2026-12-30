@@ -177,7 +177,10 @@ void NPC_SetMoveGoal( gentity_t *ent, vec3_t point, int radius, qboolean isNavGo
 	ent->NPC->goalEntity = ent->NPC->tempGoal;
 	ent->NPC->goalRadius = radius;
 
-	trap->LinkEntity( (sharedEntity_t *)ent->NPC->goalEntity );
+	if ( !ent->NPC->goalEntity->isLogical )
+	{
+		trap->LinkEntity( (sharedEntity_t *)ent->NPC->goalEntity );
+	}
 }
 
 /*

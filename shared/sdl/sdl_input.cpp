@@ -29,8 +29,21 @@ static cvar_t *in_keyboardDebug = NULL;
 
 static SDL_Joystick *stick = NULL;
 
+enum mouseInputMode_t {
+	MOUSE_MODE_RAW = 0,
+	MOUSE_MODE_WARP = 1,
+	MOUSE_MODE_NOWARP = 2
+};
+
 static qboolean mouseAvailable = qfalse;
 static qboolean mouseActive = qfalse;
+static mouseInputMode_t mouseMode = MOUSE_MODE_RAW;
+static qboolean uiCursorActive = qfalse;
+static qboolean hasNoWarpPos = qfalse;
+static int lastNoWarpX = 0, lastNoWarpY = 0;
+static int rawAnomalyCount = 0;
+static int warpAnomalyCount = 0;
+static int prevWarpDx = 0, prevWarpDy = 0;
 
 static cvar_t *in_mouse				= NULL;
 static cvar_t *in_nograb;
@@ -419,6 +432,55 @@ static void IN_GobbleMotionEvents( void )
 		Com_Printf( "IN_GobbleMotionEvents failed: %s\n", SDL_GetError( ) );
 }
 
+static void IN_QueueAbsoluteUiMouse( int eventTime, int winX, int winY )
+{
+	int winW = 0, winH = 0;
+	int rx = winX;
+	int ry = winY;
+
+	if ( SDL_window ) {
+		SDL_GetWindowSize( SDL_window, &winW, &winH );
+	}
+	if ( winW > 0 && cls.glconfig.vidWidth > 0 ) {
+		rx = ( winX * cls.glconfig.vidWidth ) / winW;
+	}
+	if ( winH > 0 && cls.glconfig.vidHeight > 0 ) {
+		ry = ( winY * cls.glconfig.vidHeight ) / winH;
+	}
+
+	Sys_QueEvent( eventTime, SE_MOUSE_ABS, rx, ry, 0, NULL );
+}
+
+static void IN_ApplyMouseCvar( void )
+{
+	mouseAvailable = (qboolean)( in_mouse && in_mouse->integer != 0 );
+	rawAnomalyCount = 0;
+	warpAnomalyCount = 0;
+	prevWarpDx = 0;
+	prevWarpDy = 0;
+	hasNoWarpPos = qfalse;
+
+	if ( in_mouse && in_mouse->integer == 2 ) {
+		mouseMode = MOUSE_MODE_WARP;
+	} else if ( in_mouse && in_mouse->integer == 3 ) {
+		mouseMode = MOUSE_MODE_NOWARP;
+	} else {
+		mouseMode = MOUSE_MODE_RAW;
+	}
+
+	if ( SDL_SetHint( SDL_HINT_MOUSE_RELATIVE_MODE_WARP, mouseMode == MOUSE_MODE_WARP ? "1" : "0" ) ) {
+		if ( mouseMode == MOUSE_MODE_RAW ) {
+			Com_DPrintf( "IN_ApplyMouseCvar: Using raw mouse input\n" );
+		} else if ( mouseMode == MOUSE_MODE_WARP ) {
+			Com_DPrintf( "IN_ApplyMouseCvar: Using warp relative mouse input\n" );
+		} else {
+			Com_DPrintf( "IN_ApplyMouseCvar: Using non-warping relative mouse input\n" );
+		}
+	} else {
+		Com_DPrintf( "IN_ApplyMouseCvar: SDL_SetHint failed to set \"SDL_MOUSE_RELATIVE_MODE_WARP\" hint\n" );
+	}
+}
+
 /*
 ===============
 IN_ActivateMouse
@@ -436,29 +498,45 @@ static void IN_ActivateMouse( void )
 		return;
 	}
 
-	if( !mouseActive )
+	if ( mouseMode == MOUSE_MODE_NOWARP )
 	{
-		SDL_SetRelativeMouseMode( SDL_TRUE );
-		SDL_SetWindowGrab( SDL_window, SDL_TRUE );
-
-		IN_GobbleMotionEvents( );
-	}
-
-	// in_nograb makes no sense in fullscreen mode
-	if( !Cvar_VariableIntegerValue("r_fullscreen") )
-	{
-		if( in_nograb->modified || !mouseActive )
+		if ( !mouseActive )
 		{
-			if( in_nograb->integer )
-				SDL_SetWindowGrab( SDL_window, SDL_FALSE );
-			else
-				SDL_SetWindowGrab( SDL_window, SDL_TRUE );
+			SDL_SetWindowGrab( SDL_window, SDL_FALSE );
+			SDL_SetRelativeMouseMode( SDL_FALSE );
+			SDL_ShowCursor( SDL_DISABLE );
+			hasNoWarpPos = qfalse;
+			IN_GobbleMotionEvents( );
+		}
+	}
+	else
+	{
+		if( !mouseActive )
+		{
+			SDL_SetHint( SDL_HINT_MOUSE_RELATIVE_MODE_WARP, mouseMode == MOUSE_MODE_WARP ? "1" : "0" );
+			SDL_SetRelativeMouseMode( SDL_TRUE );
+			SDL_SetWindowGrab( SDL_window, SDL_TRUE );
 
-			in_nograb->modified = qfalse;
+			IN_GobbleMotionEvents( );
+		}
+
+		// in_nograb makes no sense in fullscreen mode
+		if( !Cvar_VariableIntegerValue("r_fullscreen") )
+		{
+			if( in_nograb->modified || !mouseActive )
+			{
+				if( in_nograb->integer )
+					SDL_SetWindowGrab( SDL_window, SDL_FALSE );
+				else
+					SDL_SetWindowGrab( SDL_window, SDL_TRUE );
+
+				in_nograb->modified = qfalse;
+			}
 		}
 	}
 
 	mouseActive = qtrue;
+	uiCursorActive = qfalse;
 }
 
 /*
@@ -466,15 +544,15 @@ static void IN_ActivateMouse( void )
 IN_DeactivateMouse
 ===============
 */
-static void IN_DeactivateMouse( void )
+static void IN_DeactivateMouse( qboolean showOsCursor, qboolean warpCenter )
 {
 	if( !SDL_WasInit( SDL_INIT_VIDEO ) )
 		return;
 
-	// Always show the cursor when the mouse is disabled,
-	// but not when fullscreen
-	if( !Cvar_VariableIntegerValue("r_fullscreen") )
-		SDL_ShowCursor( 1 );
+	if( showOsCursor )
+		SDL_ShowCursor( SDL_ENABLE );
+	else
+		SDL_ShowCursor( SDL_DISABLE );
 
 	if( !mouseAvailable )
 		return;
@@ -487,10 +565,11 @@ static void IN_DeactivateMouse( void )
 		SDL_SetRelativeMouseMode( SDL_FALSE );
 
 		// Don't warp the mouse unless the cursor is within the window
-		if( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_MOUSE_FOCUS )
+		if( warpCenter && mouseMode != MOUSE_MODE_NOWARP && ( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_MOUSE_FOCUS ) )
 			SDL_WarpMouseInWindow( SDL_window, cls.glconfig.vidWidth / 2, cls.glconfig.vidHeight / 2 );
 
 		mouseActive = qfalse;
+		hasNoWarpPos = qfalse;
 	}
 }
 
@@ -625,19 +704,10 @@ void IN_Init( void *windowData )
 
 	SDL_StartTextInput( );
 
-	mouseAvailable = (qboolean)( in_mouse->value != 0 );
+	IN_ApplyMouseCvar( );
+	in_mouse->modified = qfalse;
 
-	if (in_mouse->integer != 2 && SDL_SetHint("SDL_MOUSE_RELATIVE_MODE_WARP", "0")) {
-		Com_DPrintf("IN_Init: Using raw mouse input\n");
-	}
-	else if (SDL_SetHint("SDL_MOUSE_RELATIVE_MODE_WARP", "1")) {
-		Com_DPrintf("IN_Init: Not using raw input\n");
-	}
-	else {
-		Com_DPrintf("IN_Init: SDL_SetHint failed to set \"SDL_MOUSE_RELATIVE_MODE_WARP\" hint\n");
-	}
-
-	IN_DeactivateMouse( );
+	IN_DeactivateMouse( qtrue, qfalse );
 
 	int appState = SDL_GetWindowFlags( SDL_window );
 	Cvar_SetValue( "com_unfocused", ( appState & SDL_WINDOW_INPUT_FOCUS ) == 0 );
@@ -879,8 +949,94 @@ static void IN_ProcessEvents( int eventTime )
 				break;
 
 			case SDL_MOUSEMOTION:
+				if ( uiCursorActive && mouseAvailable )
+				{
+					IN_QueueAbsoluteUiMouse( eventTime, e.motion.x, e.motion.y );
+					break;
+				}
 				if ( mouseActive )
 				{
+					if ( mouseMode == MOUSE_MODE_NOWARP )
+					{
+						if ( !hasNoWarpPos )
+						{
+							lastNoWarpX = e.motion.x;
+							lastNoWarpY = e.motion.y;
+							hasNoWarpPos = qtrue;
+							break;
+						}
+						int dx = e.motion.x - lastNoWarpX;
+						int dy = e.motion.y - lastNoWarpY;
+						lastNoWarpX = e.motion.x;
+						lastNoWarpY = e.motion.y;
+						if ( dx || dy )
+							Sys_QueEvent( eventTime, SE_MOUSE, dx, dy, 0, NULL );
+						break;
+					}
+					if ( mouseMode == MOUSE_MODE_RAW )
+					{
+						if ( in_mouse && in_mouse->integer == 1 )
+						{
+							qboolean hugePositive = (qboolean)( e.motion.xrel >= 0 && e.motion.yrel >= 0 && ( e.motion.xrel > 1200 || e.motion.yrel > 1200 ) );
+							qboolean modPositive = (qboolean)( e.motion.xrel >= 0 && e.motion.yrel >= 0 && ( e.motion.xrel > 250 || e.motion.yrel > 250 ) );
+							if ( hugePositive || ( modPositive && ++rawAnomalyCount >= 2 ) )
+							{
+								mouseMode = MOUSE_MODE_WARP;
+								rawAnomalyCount = 0;
+								warpAnomalyCount = 0;
+								SDL_SetRelativeMouseMode( SDL_FALSE );
+								SDL_SetHint( SDL_HINT_MOUSE_RELATIVE_MODE_WARP, "1" );
+								SDL_SetRelativeMouseMode( SDL_TRUE );
+								IN_GobbleMotionEvents( );
+								Com_Printf( "IN_Mouse: Raw relative mouse spike detected (e.g., XTest/KVM); switching to warp mode.\n" );
+								break;
+							}
+							else if ( !modPositive )
+							{
+								rawAnomalyCount = 0;
+							}
+						}
+					}
+					else if ( mouseMode == MOUSE_MODE_WARP )
+					{
+						if ( in_mouse && in_mouse->integer == 1 )
+						{
+							int ax = abs( e.motion.xrel );
+							int ay = abs( e.motion.yrel );
+							if ( ax > 100 || ay > 100 )
+							{
+								qboolean steadyOffset = (qboolean)( warpAnomalyCount == 0 || ( abs( e.motion.xrel - prevWarpDx ) < 60 && abs( e.motion.yrel - prevWarpDy ) < 60 ) );
+								if ( steadyOffset || ax > 250 || ay > 250 )
+								{
+									warpAnomalyCount++;
+									prevWarpDx = e.motion.xrel;
+									prevWarpDy = e.motion.yrel;
+									if ( warpAnomalyCount >= 3 )
+									{
+										mouseMode = MOUSE_MODE_NOWARP;
+										warpAnomalyCount = 0;
+										hasNoWarpPos = qfalse;
+										SDL_SetWindowGrab( SDL_window, SDL_FALSE );
+										SDL_SetRelativeMouseMode( SDL_FALSE );
+										SDL_ShowCursor( SDL_DISABLE );
+										IN_GobbleMotionEvents( );
+										Com_Printf( "IN_Mouse: Absolute pointer injection detected (e.g., Input Leap/Synergy/RDP); using non-warping relative deltas. For unlimited 360-degree turning over Input Leap, enable \"Use relative mouse moves\" on the server or use a local mouse.\n" );
+										break;
+									}
+									if ( ax > 200 || ay > 200 )
+										break;
+								}
+								else
+								{
+									warpAnomalyCount = 0;
+								}
+							}
+							else
+							{
+								warpAnomalyCount = 0;
+							}
+						}
+					}
 					if ( !e.motion.xrel && !e.motion.yrel )
 						break;
 					Sys_QueEvent((in_mouse && in_mouse->integer != 2) ? eventTime : 0, SE_MOUSE, e.motion.xrel, e.motion.yrel, 0, NULL);
@@ -928,8 +1084,19 @@ static void IN_ProcessEvents( int eventTime )
 					case SDL_WINDOWEVENT_MINIMIZED: Cvar_SetValue( "com_minimized", 1 ); break;
 					case SDL_WINDOWEVENT_RESTORED:
 					case SDL_WINDOWEVENT_MAXIMIZED: Cvar_SetValue( "com_minimized", 0 ); break;
+					case SDL_WINDOWEVENT_LEAVE:
+					{
+						hasNoWarpPos = qfalse;
+						rawAnomalyCount = 0;
+						warpAnomalyCount = 0;
+						break;
+					}
+
 					case SDL_WINDOWEVENT_FOCUS_LOST:
 					{
+						hasNoWarpPos = qfalse;
+						rawAnomalyCount = 0;
+						warpAnomalyCount = 0;
 						Cvar_SetValue( "com_unfocused", 1 );
 						cl_unfocusedTime = cls.realtime;
 #ifdef _WIN32
@@ -1179,29 +1346,57 @@ static void IN_JoyMove( int eventTime )
 void IN_Frame (void) {
 	static int	eventTime;
 	qboolean	loading;
+	qboolean	hasFocus;
+	qboolean	uiActive;
 
 	IN_JoyMove( eventTime );
 
+	if ( in_mouse && in_mouse->modified )
+	{
+		IN_DeactivateMouse( qtrue, qfalse );
+		IN_ApplyMouseCvar( );
+		in_mouse->modified = qfalse;
+	}
+
 	// If not DISCONNECTED (main menu) or ACTIVE (in game), we're loading
 	loading = (qboolean)( cls.state != CA_DISCONNECTED && cls.state != CA_ACTIVE );
+	hasFocus = (qboolean)( ( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) != 0 );
+	uiActive = (qboolean)( ( Key_GetCatcher( ) & KEYCATCH_UI ) != 0 );
 
-	if( !cls.glconfig.isFullscreen && ( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) )
+	if( !hasFocus )
+	{
+		// Window not got focus
+		IN_DeactivateMouse( qtrue, qfalse );
+		uiCursorActive = qfalse;
+	}
+	else if( !cls.glconfig.isFullscreen && ( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) )
 	{
 		// Console is down in windowed mode
-		IN_DeactivateMouse( );
+		IN_DeactivateMouse( qtrue, qfalse );
+		uiCursorActive = qfalse;
 	}
 	else if( !cls.glconfig.isFullscreen && loading )
 	{
 		// Loading in windowed mode
-		IN_DeactivateMouse( );
+		IN_DeactivateMouse( qtrue, qfalse );
+		uiCursorActive = qfalse;
 	}
-	else if( !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
+	else if( uiActive )
 	{
-		// Window not got focus
-		IN_DeactivateMouse( );
+		IN_DeactivateMouse( qfalse, qfalse );
+		if( !uiCursorActive )
+		{
+			int mx = 0, my = 0;
+			uiCursorActive = qtrue;
+			SDL_GetMouseState( &mx, &my );
+			IN_QueueAbsoluteUiMouse( eventTime, mx, my );
+		}
 	}
 	else
+	{
+		uiCursorActive = qfalse;
 		IN_ActivateMouse( );
+	}
 
 	IN_ProcessEvents( eventTime );
 
@@ -1231,7 +1426,8 @@ static void IN_ShutdownJoystick( void )
 void IN_Shutdown( void ) {
 	SDL_StopTextInput( );
 
-	IN_DeactivateMouse( );
+	IN_DeactivateMouse( qtrue, qfalse );
+	uiCursorActive = qfalse;
 	mouseAvailable = qfalse;
 
 	IN_ShutdownJoystick( );

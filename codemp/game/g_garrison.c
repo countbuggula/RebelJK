@@ -100,9 +100,13 @@ typedef struct garrisonSlot_s {
 	qboolean	inUse;
 	qboolean	isDead;
 	qboolean	isIncapacitated;
+	qboolean	isSpecial;
 	qboolean	pendingOverrides;
 	int			poolIdx;
+	int			specialDefIdx;
 	int			deadTime;
+	int			nextPatrolCheckTime;
+	vec3_t		lastOrigin;
 } garrisonSlot_t;
 
 typedef struct garrisonState_s {
@@ -113,6 +117,7 @@ typedef struct garrisonState_s {
 	int						reinforceIntervalMs;
 	int						reinforceBatchSize;
 	int						nextSpawnTime;
+	int						nextAiTickTime;
 	qboolean				initialWaveDone;
 	qboolean				alertRaised;
 	int						alertRaisedTime;
@@ -129,6 +134,8 @@ typedef struct garrisonState_s {
 	garrisonSlot_t			slots[MAX_GENTITIES];
 	int						unitDefCount;
 	missionUnitDef_t		unitDefs[MISSION_MAX_UNIT_DEFS];
+	int						specialDefCount;
+	missionUnitDef_t		specialDefs[MISSION_MAX_OBJECTIVES];
 } garrisonState_t;
 
 static garrisonState_t g_garrison;
@@ -167,7 +174,7 @@ static qboolean G_Garrison_SectorAllowed( const missionManifest_t *manifest, con
 }
 
 /* Strictly generic weapon ID -> engine weapon_t mapping */
-static int G_Garrison_MapWeaponName( const char *name ) {
+int G_Garrison_MapWeaponName( const char *name ) {
 	if ( !name || !name[0] ) return WP_NONE;
 	if ( !Q_stricmp( name, "weapon_melee" ) )       return WP_MELEE;
 	if ( !Q_stricmp( name, "weapon_blade" ) )       return WP_SABER;
@@ -352,7 +359,7 @@ static void G_Garrison_CleanupCorpses( qboolean underPressure ) {
 		ent = &g_entities[i];
 		if ( !ent->inuse ) {
 			/* Reconcile externally freed NPCs so pool accounting never drifts */
-			if ( !slot->isDead && slot->poolIdx >= 0 && slot->poolIdx < g_garrison.poolCount ) {
+			if ( !slot->isSpecial && !slot->isDead && slot->poolIdx >= 0 && slot->poolIdx < g_garrison.poolCount ) {
 				garrisonPoolEntry_t *p = &g_garrison.pool[slot->poolIdx];
 				if ( p->active_count > 0 ) {
 					p->active_count--;
@@ -537,6 +544,36 @@ static qboolean G_Garrison_SpawnUnit( int poolIdx, qboolean isReinforcement ) {
 	return qtrue;
 }
 
+static void G_Garrison_AssignPatrolNode( gentity_t *ent ) {
+	int count = g_garrison.patrolNodeCount;
+	int startIdx, i;
+	int chosen = -1;
+
+	if ( !ent || !ent->NPC || count <= 0 ) {
+		return;
+	}
+
+	startIdx = G_Garrison_RandRange( count );
+	for ( i = 0; i < count; ++i ) {
+		int idx = ( startIdx + i ) % count;
+		if ( DistanceSquared( ent->r.currentOrigin, g_garrison.patrolNodes[idx].origin ) >= 192.0f * 192.0f ) {
+			chosen = idx;
+			break;
+		}
+	}
+	if ( chosen < 0 ) {
+		chosen = startIdx;
+	}
+
+	{
+		int wp = trap->Nav_GetNearestNode( (sharedEntity_t *)ent, WAYPOINT_NONE, NF_CLEAR_PATH, WAYPOINT_NONE );
+		if ( wp != WAYPOINT_NONE ) {
+			ent->waypoint = ent->NPC->homeWp = wp;
+		}
+	}
+	NPC_SetMoveGoal( ent, g_garrison.patrolNodes[chosen].origin, 48, qtrue, -1, NULL );
+}
+
 static void G_Garrison_ApplyBehavior( gentity_t *ent, const char *behavior ) {
 	gentity_t *player = &g_entities[0];
 	qboolean hasLivePlayer = ( player->inuse && player->client && player->health > 0 );
@@ -545,35 +582,37 @@ static void G_Garrison_ApplyBehavior( gentity_t *ent, const char *behavior ) {
 		return;
 	}
 
+	ent->NPC->scriptFlags |= ( SCF_CHASE_ENEMIES | SCF_LOOK_FOR_ENEMIES );
+	ent->NPC->scriptFlags &= ~SCF_IGNORE_ALERTS;
+
 	if ( g_garrison.alertRaised && ent->client->playerTeam == NPCTEAM_ENEMY ) {
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_HUNT_AND_KILL;
 		if ( hasLivePlayer ) {
-			ent->enemy = player;
+			G_SetEnemy( ent, player );
+			ent->NPC->enemyLastSeenTime = level.time;
+			VectorCopy( player->r.currentOrigin, ent->NPC->enemyLastSeenLocation );
+			NPC_SetMoveGoal( ent, player->r.currentOrigin, 96, qtrue, -1, NULL );
 		}
 		return;
 	}
 
 	if ( !behavior || !behavior[0] || !Q_stricmp( behavior, "patrol" ) ) {
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_PATROL;
-		if ( g_garrison.patrolNodeCount > 0 && ent->NPC->tempGoal ) {
-			int nodeIdx = G_Garrison_RandRange( g_garrison.patrolNodeCount );
-			int wp = trap->Nav_GetNearestNode( (sharedEntity_t *)ent, WAYPOINT_NONE, NF_CLEAR_PATH, WAYPOINT_NONE );
-			if ( wp != WAYPOINT_NONE ) {
-				ent->waypoint = ent->NPC->homeWp = wp;
-			}
-			VectorCopy( g_garrison.patrolNodes[nodeIdx].origin, ent->NPC->tempGoal->r.currentOrigin );
-			ent->NPC->goalEntity = ent->NPC->tempGoal;
-		}
+		G_Garrison_AssignPatrolNode( ent );
 	} else if ( !Q_stricmp( behavior, "hunt" ) ) {
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_HUNT_AND_KILL;
 		if ( hasLivePlayer ) {
-			ent->enemy = player;
+			G_SetEnemy( ent, player );
+			ent->NPC->enemyLastSeenTime = level.time;
+			VectorCopy( player->r.currentOrigin, ent->NPC->enemyLastSeenLocation );
+			NPC_SetMoveGoal( ent, player->r.currentOrigin, 96, qtrue, -1, NULL );
 		}
 	} else if ( !Q_stricmp( behavior, "stand" ) ) {
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_STAND_AND_SHOOT;
 	} else {
 		/* guard / guard_objective */
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_DEFAULT;
+		G_Garrison_AssignPatrolNode( ent );
 	}
 }
 
@@ -596,11 +635,19 @@ void G_Garrison_OnNPCSpawned( gentity_t *ent ) {
 	}
 	slot->pendingOverrides = qfalse;
 
-	if ( slot->poolIdx < 0 || slot->poolIdx >= g_garrison.poolCount ) {
-		return;
+	if ( slot->isSpecial ) {
+		if ( slot->specialDefIdx < 0 || slot->specialDefIdx >= g_garrison.specialDefCount ) {
+			return;
+		}
+		entry = NULL;
+		def = &g_garrison.specialDefs[slot->specialDefIdx];
+	} else {
+		if ( slot->poolIdx < 0 || slot->poolIdx >= g_garrison.poolCount ) {
+			return;
+		}
+		entry = &g_garrison.pool[slot->poolIdx];
+		def = &entry->def;
 	}
-	entry = &g_garrison.pool[slot->poolIdx];
-	def = &entry->def;
 
 	/* Team assignment strictly from generic faction_role */
 	if ( !Q_stricmp( def->faction_role, "attacker" ) ) {
@@ -652,7 +699,25 @@ void G_Garrison_OnNPCSpawned( gentity_t *ent ) {
 		}
 	}
 
-	G_Garrison_ApplyBehavior( ent, entry->behavior );
+	G_Garrison_ApplyBehavior( ent, entry ? entry->behavior : def->default_behavior );
+}
+
+void G_Garrison_OnNPCDamaged( gentity_t *self, gentity_t *attacker ) {
+	if ( !g_garrison.active || !self || self->s.eType != ET_NPC || self->health <= 0 || !self->NPC || !self->client ) {
+		return;
+	}
+	if ( self->client->playerTeam != NPCTEAM_ENEMY ) {
+		return;
+	}
+	if ( !attacker || attacker->s.number >= MAX_CLIENTS || !attacker->client || attacker->health <= 0 ) {
+		return;
+	}
+
+	G_SetEnemy( self, attacker );
+	self->NPC->behaviorState = self->NPC->defaultBehavior = BS_HUNT_AND_KILL;
+	self->NPC->enemyLastSeenTime = level.time;
+	VectorCopy( attacker->r.currentOrigin, self->NPC->enemyLastSeenLocation );
+	G_Garrison_RaiseAlert( attacker->r.currentOrigin );
 }
 
 void G_Garrison_OnNPCKilled( gentity_t *self, gentity_t *attacker ) {
@@ -674,7 +739,7 @@ void G_Garrison_OnNPCKilled( gentity_t *self, gentity_t *attacker ) {
 	slot->isDead = qtrue;
 	slot->deadTime = level.time;
 
-	if ( slot->poolIdx >= 0 && slot->poolIdx < g_garrison.poolCount ) {
+	if ( !slot->isSpecial && slot->poolIdx >= 0 && slot->poolIdx < g_garrison.poolCount ) {
 		entry = &g_garrison.pool[slot->poolIdx];
 		if ( entry->active_count > 0 ) {
 			entry->active_count--;
@@ -709,18 +774,102 @@ void G_Garrison_RaiseAlert( const vec3_t alertOrigin ) {
 	for ( i = MAX_CLIENTS; i < MAX_GENTITIES; ++i ) {
 		garrisonSlot_t *slot = &g_garrison.slots[i];
 		gentity_t *ent = &g_entities[i];
-		if ( !slot->inUse || slot->isDead || !ent->inuse || !ent->NPC || !ent->client ) {
+		vec3_t targetPos;
+		if ( !slot->inUse || slot->isDead || slot->isSpecial || !ent->inuse || !ent->NPC || !ent->client ) {
 			continue;
 		}
 		if ( ent->client->playerTeam != NPCTEAM_ENEMY ) {
 			continue;
 		}
+		ent->NPC->scriptFlags |= ( SCF_CHASE_ENEMIES | SCF_LOOK_FOR_ENEMIES );
+		ent->NPC->scriptFlags &= ~SCF_IGNORE_ALERTS;
 		ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_HUNT_AND_KILL;
 		if ( hasLivePlayer ) {
-			ent->enemy = player;
-		} else if ( alertOrigin && ent->NPC->tempGoal ) {
-			VectorCopy( alertOrigin, ent->NPC->tempGoal->r.currentOrigin );
-			ent->NPC->goalEntity = ent->NPC->tempGoal;
+			G_SetEnemy( ent, player );
+			ent->NPC->enemyLastSeenTime = level.time;
+			VectorCopy( player->r.currentOrigin, ent->NPC->enemyLastSeenLocation );
+			VectorCopy( player->r.currentOrigin, targetPos );
+			NPC_SetMoveGoal( ent, targetPos, 96, qtrue, -1, NULL );
+		} else if ( alertOrigin ) {
+			VectorCopy( alertOrigin, targetPos );
+			NPC_SetMoveGoal( ent, targetPos, 96, qtrue, -1, NULL );
+		}
+	}
+}
+
+static void G_Garrison_UpdateAI( void ) {
+	gentity_t *player = &g_entities[0];
+	qboolean hasLivePlayer = ( player->inuse && player->client && player->health > 0 &&
+		player->client->sess.sessionTeam != TEAM_SPECTATOR && !( player->flags & FL_NOTARGET ) );
+	int i;
+
+	if ( level.time < g_garrison.nextAiTickTime ) {
+		return;
+	}
+	g_garrison.nextAiTickTime = level.time + 400;
+
+	for ( i = MAX_CLIENTS; i < MAX_GENTITIES; ++i ) {
+		garrisonSlot_t *slot = &g_garrison.slots[i];
+		gentity_t *ent = &g_entities[i];
+
+		if ( !slot->inUse || slot->isDead || slot->isSpecial || !ent->inuse || !ent->NPC || !ent->client || ent->health <= 0 ) {
+			continue;
+		}
+		if ( ent->client->playerTeam != NPCTEAM_ENEMY ) {
+			continue;
+		}
+
+		/* 1. Proactive detection against live player */
+		if ( hasLivePlayer && !ent->enemy ) {
+			float distSq = DistanceSquared( ent->r.currentOrigin, player->r.currentOrigin );
+			float visRange = ( ent->NPC->stats.visrange > 256 ) ? (float)ent->NPC->stats.visrange : 1024.0f;
+			if ( distSq <= visRange * visRange &&
+				trap->InPVS( ent->r.currentOrigin, player->r.currentOrigin ) &&
+				G_ClearLOS4( ent, player ) ) {
+				qboolean closeNotice = ( distSq <= 280.0f * 280.0f );
+				qboolean noisyNotice = ( distSq <= 512.0f * 512.0f &&
+					( VectorLengthSquared( player->client->ps.velocity ) > 100.0f * 100.0f ||
+					( player->client->pers.cmd.buttons & ( BUTTON_ATTACK | BUTTON_ALT_ATTACK ) ) ) );
+				qboolean fovNotice = InFOV( player, ent, 100, 75 );
+				if ( closeNotice || noisyNotice || fovNotice ) {
+					G_SetEnemy( ent, player );
+					ent->NPC->behaviorState = ent->NPC->defaultBehavior = BS_HUNT_AND_KILL;
+					ent->NPC->enemyLastSeenTime = level.time;
+					VectorCopy( player->r.currentOrigin, ent->NPC->enemyLastSeenLocation );
+					TIMER_Set( ent, "attackDelay", Q_irand( 200, 600 ) );
+				}
+			}
+		}
+
+		/* 2. Squad alert propagation */
+		if ( hasLivePlayer && ent->enemy == player && !g_garrison.alertRaised ) {
+			G_Garrison_RaiseAlert( player->r.currentOrigin );
+		}
+
+		/* 3. Alerted pursuit */
+		if ( hasLivePlayer && g_garrison.alertRaised ) {
+			if ( !ent->enemy ) {
+				G_SetEnemy( ent, player );
+			}
+			ent->NPC->behaviorState = BS_HUNT_AND_KILL;
+			if ( !ent->NPC->goalEntity ||
+				( ent->NPC->goalEntity == ent->NPC->tempGoal &&
+				DistanceSquared( ent->NPC->tempGoal->r.currentOrigin, player->r.currentOrigin ) > 160.0f * 160.0f ) ) {
+				NPC_SetMoveGoal( ent, player->r.currentOrigin, 96, qtrue, -1, NULL );
+			}
+		} else if ( !g_garrison.alertRaised && !ent->enemy ) {
+			/* 4. Continuous patrol cycling */
+			if ( !ent->NPC->goalEntity ) {
+				G_Garrison_AssignPatrolNode( ent );
+				VectorCopy( ent->r.currentOrigin, slot->lastOrigin );
+				slot->nextPatrolCheckTime = level.time + 4000;
+			} else if ( level.time >= slot->nextPatrolCheckTime ) {
+				if ( DistanceSquared( ent->r.currentOrigin, slot->lastOrigin ) < 24.0f * 24.0f ) {
+					G_Garrison_AssignPatrolNode( ent );
+				}
+				VectorCopy( ent->r.currentOrigin, slot->lastOrigin );
+				slot->nextPatrolCheckTime = level.time + 4000;
+			}
 		}
 	}
 }
@@ -801,6 +950,7 @@ void G_Garrison_RunFrame( void ) {
 
 	freeSlots = G_Garrison_CountFreeNetEntities();
 	G_Garrison_CleanupCorpses( ( freeSlots < GARRISON_PRESSURE_FREE_SLOTS ) ? qtrue : qfalse );
+	G_Garrison_UpdateAI();
 
 	activeAlive = G_Garrison_CountActiveAlive();
 	remainingPool = G_Garrison_CountRemainingPool();
@@ -914,7 +1064,7 @@ void Svcmd_GarrisonKillWave_f( void ) {
 	for ( i = MAX_CLIENTS; i < MAX_GENTITIES; ++i ) {
 		garrisonSlot_t *slot = &g_garrison.slots[i];
 		gentity_t *ent = &g_entities[i];
-		if ( !slot->inUse || slot->isDead || !ent->inuse || ent->s.eType != ET_NPC ) {
+		if ( !slot->inUse || slot->isDead || slot->isSpecial || !ent->inuse || ent->s.eType != ET_NPC ) {
 			continue;
 		}
 		if ( ent->health > 0 ) {
@@ -924,4 +1074,78 @@ void Svcmd_GarrisonKillWave_f( void ) {
 	}
 
 	trap->Print( "G_Garrison: killed %d active garrison NPC(s)\n", killed );
+}
+
+gentity_t *G_Garrison_SpawnSpecialUnit( const char *unitTypeId, const vec3_t origin, const vec3_t angles ) {
+	gentity_t *spawner;
+	gentity_t *npc;
+	missionUnitDef_t *def;
+	int defIdx;
+
+	if ( !g_garrison.active || !unitTypeId || !unitTypeId[0] ) {
+		return NULL;
+	}
+	if ( g_garrison.specialDefCount >= MISSION_MAX_OBJECTIVES ) {
+		return NULL;
+	}
+	if ( G_Garrison_CountFreeNetEntities() < GARRISON_ENTITY_HEADROOM ) {
+		trap->Print( S_COLOR_RED "G_Garrison_SpawnSpecialUnit: insufficient entity headroom for '%s'\n", unitTypeId );
+		return NULL;
+	}
+
+	defIdx = g_garrison.specialDefCount++;
+	def = &g_garrison.specialDefs[defIdx];
+	G_Garrison_ResolveUnitDef( unitTypeId, "guard_objective", def );
+
+	spawner = G_SpawnLogical();
+	if ( !spawner ) {
+		return NULL;
+	}
+
+	spawner->classname = "NPC_spawner";
+	spawner->count = 1;
+	spawner->NPC_type = G_NewString( def->npc_template );
+	VectorCopy( origin, spawner->s.origin );
+	VectorCopy( origin, spawner->r.currentOrigin );
+	VectorCopy( angles, spawner->s.angles );
+
+	npc = NPC_Spawn_Do( spawner );
+	if ( spawner->inuse ) {
+		G_FreeEntity( spawner );
+	}
+	if ( !npc || npc->s.number < MAX_CLIENTS || npc->s.number >= MAX_GENTITIES ) {
+		trap->Print( S_COLOR_YELLOW "G_Garrison_SpawnSpecialUnit: failed for '%s' (template '%s')\n",
+			unitTypeId, def->npc_template );
+		return NULL;
+	}
+
+	memset( &g_garrison.slots[npc->s.number], 0, sizeof( g_garrison.slots[npc->s.number] ) );
+	g_garrison.slots[npc->s.number].inUse = qtrue;
+	g_garrison.slots[npc->s.number].isSpecial = qtrue;
+	g_garrison.slots[npc->s.number].poolIdx = -1;
+	g_garrison.slots[npc->s.number].specialDefIdx = defIdx;
+	g_garrison.slots[npc->s.number].pendingOverrides = qtrue;
+
+	return npc;
+}
+
+int G_Garrison_GetActiveCount( void ) {
+	return g_garrison.active ? G_Garrison_CountActiveAlive() : 0;
+}
+
+int G_Garrison_GetPoolCount( void ) {
+	return g_garrison.active ? G_Garrison_CountRemainingPool() : 0;
+}
+
+int G_Garrison_GetFallbackAnchorCount( void ) {
+	return g_garrison.spawnAnchorCount;
+}
+
+qboolean G_Garrison_GetFallbackAnchor( int index, vec3_t outOrigin, vec3_t outAngles ) {
+	if ( index < 0 || index >= g_garrison.spawnAnchorCount ) {
+		return qfalse;
+	}
+	VectorCopy( g_garrison.spawnAnchors[index].origin, outOrigin );
+	VectorCopy( g_garrison.spawnAnchors[index].angles, outAngles );
+	return qtrue;
 }

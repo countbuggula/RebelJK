@@ -69,6 +69,7 @@ typedef enum {
 	SE_KEY,		// evValue is a key code, evValue2 is the down flag
 	SE_CHAR,	// evValue is an ascii char
 	SE_MOUSE,	// evValue and evValue2 are reletive signed x / y moves
+	SE_MOUSE_ABS,	// evValue and evValue2 are absolute window-scaled renderer pixel coords
 	SE_JOYSTICK_AXIS,	// evValue is an axis number and evValue2 is the current state (-127 to 127)
 	SE_CONSOLE,	// evPtr is a char*
 	SE_AIO_FCLOSE,  // evPtr is a pointer to fsh[h]

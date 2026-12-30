@@ -48,8 +48,10 @@ static const char *Sys_EventName( sysEventType_t evType ) {
 		"SE_KEY",
 		"SE_CHAR",
 		"SE_MOUSE",
+		"SE_MOUSE_ABS",
 		"SE_JOYSTICK_AXIS",
-		"SE_CONSOLE"
+		"SE_CONSOLE",
+		"SE_AIO_FCLOSE"
 	};
 
 	if ( evType >= SE_MAX ) {
@@ -123,6 +125,15 @@ void Sys_QueEvent( int evTime, sysEventType_t evType, int value, int value2, int
 			lastEvent->evValue2 += value2;
 		}
 		lastEvent->evTime = evTime;
+		return;
+	}
+	if ( evType == SE_MOUSE_ABS && lastEvent && lastEvent->evType == SE_MOUSE_ABS ) {
+		lastEvent->evValue = value;
+		lastEvent->evValue2 = value2;
+		lastEvent->evTime = evTime;
+		if ( eventTail == eventHead ) {
+			eventTail--;
+		}
 		return;
 	}
 

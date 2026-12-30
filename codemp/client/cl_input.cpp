@@ -984,6 +984,13 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 	}
 }
 
+void CL_MouseAbsEvent( int x, int y, int time ) {
+	(void)time;
+	if ( ( Key_GetCatcher( ) & KEYCATCH_UI ) && cls.uiStarted ) {
+		UIVM_MouseAbsEvent( x, y );
+	}
+}
+
 /*
 =================
 CL_JoystickEvent

@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_local.h"
 #include "bg_saga.h"
 #include "g_unlagged.h"
+#include "g_mission.h"
 
 extern void Jedi_Cloak( gentity_t *self );
 extern void Jedi_Decloak( gentity_t *self );
@@ -5792,6 +5793,11 @@ Checks whether a client has exceded any timeouts and act accordingly
 */
 void G_CheckClientTimeouts ( gentity_t *ent )
 {
+	if ( G_Mission_IsActive() )
+	{
+		return;
+	}
+
 	// Only timeout supported right now is the timeout to spectator mode
 	if ( !g_timeouttospec.integer )
 	{

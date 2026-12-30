@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "b_local.h"
 #include "bg_saga.h"
+#include "g_mission.h"
 #include "g_garrison.h"
 
 extern int G_ShipSurfaceForSurfName( const char *surfaceName );
@@ -2447,6 +2448,7 @@ extern void RunEmplacedWeapon( gentity_t *ent, usercmd_t **ucmd );
 		if ( self->s.NPC_class == CLASS_RANCOR )
 			Rancor_DropVictim( self );
 	}
+	G_Mission_OnEntityKilled( self, attacker );
 	if ( attacker && attacker->NPC && attacker->NPC->group && attacker->NPC->group->enemy == self )
 	{
 		attacker->NPC->group->enemy = NULL;
@@ -5897,6 +5899,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_
 			}
 		}
 		targ->health = targ->health - take;
+		G_Mission_OnEntityDamaged( targ, attacker, take );
+		G_Garrison_OnNPCDamaged( targ, attacker );
 
 		if ( (targ->flags&FL_UNDYING) )
 		{//take damage down to 1, but never die

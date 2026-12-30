@@ -11,16 +11,21 @@ int		G_Mission_ParseManifestJson( const char *jsonText, missionManifest_t *outMa
 int		G_Mission_SerializeResultJson( const missionResult_t *result, char *outBuf, int outBufSize );
 int		G_Mission_ParseUnitDefJson( const char *jsonText, missionUnitDef_t *outDef, char *errBuf, int errBufSize );
 
-/* Phase 1 game-side mission runner lifecycle (g_mission.c) */
+/* Mission lifecycle & runtime hooks (g_mission.c) */
 qboolean	G_Mission_IsActive( void );
 void		G_Mission_Init( void );
 void		G_Mission_RunFrame( void );
-void		G_Mission_Finish( missionStatus_t status, const char *endReason, qboolean immediateQuit );
+void		G_Mission_OnClientSpawn( gentity_t *ent );
+qboolean	G_Mission_TryUse( gentity_t *ent );
+void		G_Mission_OnEntityDamaged( gentity_t *targ, gentity_t *attacker, int take );
+void		G_Mission_OnEntityKilled( gentity_t *self, gentity_t *attacker );
 void		G_Mission_OnAlertRaised( void );
+void		G_Mission_Finish( missionStatus_t status, const char *endReason, qboolean immediateQuit );
 void		G_Mission_Shutdown( int restart );
 
 /* Dev/verification console commands */
 void		Svcmd_MissionStatus_f( void );
+void		Svcmd_MissionAdvance_f( void );
 void		Svcmd_MissionComplete_f( void );
 void		Svcmd_MissionFail_f( void );
 void		Svcmd_MissionAbort_f( void );

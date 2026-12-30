@@ -10633,8 +10633,204 @@ static void CG_Draw2D( void ) {
 	// always draw chat
 	CG_ChatBox_DrawStrings();
 
+	CG_DrawMissionHUD();
+
 	if (cg_drawPlayerNames.integer)//JAPRO
 		CG_PlayerLabels();
+}
+
+void CG_DrawMissionHUD( void ) {
+	vec4_t bg = { 0.05f, 0.08f, 0.12f, 0.72f };
+	vec4_t border = { 0.35f, 0.55f, 0.75f, 0.85f };
+	vec4_t colWhite = { 0.94f, 0.96f, 0.98f, 1.0f };
+	vec4_t colGreen = { 0.30f, 0.88f, 0.42f, 1.0f };
+	vec4_t colAmber = { 0.98f, 0.78f, 0.25f, 1.0f };
+	vec4_t colRed   = { 0.95f, 0.28f, 0.25f, 1.0f };
+	vec4_t colGrey  = { 0.62f, 0.66f, 0.72f, 1.0f };
+	float x = 10.0f;
+	float y = 12.0f;
+	float w = 232.0f;
+	float rowH = 12.0f;
+	float h;
+	int i;
+	int activeBarPct = -1;
+	const char *activeBarLabel = NULL;
+
+	if ( !cg_missionHud.active ) {
+		return;
+	}
+
+	h = 28.0f + (float)cg_missionHud.objectiveCount * rowH + 6.0f;
+	CG_FillRect( x, y, w, h, bg );
+	CG_DrawRect( x, y, w, h, 1.0f, border );
+
+	/* Header: Alert badge, timer, garrison count */
+	CG_DrawStringExt( (int)(x + 6), (int)(y + 4),
+		cg_missionHud.alertRaised ? "ALERT" : "PATROL",
+		cg_missionHud.alertRaised ? colRed : colGreen,
+		qtrue, qfalse, 6, 9, 0 );
+
+	if ( cg_missionHud.timeLeftSec >= 0 ) {
+		int mins = cg_missionHud.timeLeftSec / 60;
+		int secs = cg_missionHud.timeLeftSec % 60;
+		CG_DrawStringExt( (int)(x + 66), (int)(y + 4),
+			va( "%02d:%02d", mins, secs ),
+			colWhite, qtrue, qfalse, 6, 9, 0 );
+	}
+
+	CG_DrawStringExt( (int)(x + 128), (int)(y + 4),
+		va( "GAR %d+%d", cg_missionHud.garrisonAlive, cg_missionHud.garrisonPool ),
+		colAmber, qtrue, qfalse, 6, 9, 0 );
+
+	/* Objective rows */
+	for ( i = 0; i < cg_missionHud.objectiveCount; ++i ) {
+		const cgMissionObjHud_t *o = &cg_missionHud.objectives[i];
+		const char *badge = "[ ]";
+		float *col = colGrey;
+		char line[72];
+		float ry = y + 18.0f + (float)i * rowH;
+
+		if ( o->status == 2 ) {
+			badge = "[X]";
+			col = colGreen;
+		} else if ( o->status == 1 ) {
+			badge = "[>]";
+			col = colAmber;
+			if ( o->pct > 0 && o->pct < 100 && activeBarPct < 0 ) {
+				activeBarPct = o->pct;
+				activeBarLabel = o->label;
+			}
+		} else if ( o->status == 3 ) {
+			badge = "[!]";
+			col = colRed;
+		}
+
+		if ( o->status == 1 && o->pct > 0 && o->pct < 100 ) {
+			Com_sprintf( line, sizeof( line ), "%s %.24s %d%%", badge, o->label, o->pct );
+		} else {
+			Com_sprintf( line, sizeof( line ), "%s %.28s", badge, o->label );
+		}
+		CG_DrawStringExt( (int)(x + 6), (int)ry, line, col, qtrue, qfalse, 5, 8, 0 );
+	}
+
+	/* 3D-to-2D active objective waypoint beacon & proximity prompt */
+	if ( cg_missionHud.hasTarget && cg_missionHud.status == 0 ) {
+		vec3_t markerPos;
+		vec3_t toTarget;
+		float distUnits;
+		int distMeters;
+		float sx = 0.0f, sy = 0.0f;
+		qboolean inFront;
+		const char *wpLabel = "OBJECTIVE";
+		float *wpCol = colAmber;
+		vec4_t colCyan = { 0.25f, 0.85f, 0.98f, 1.0f };
+		const char *prompt = NULL;
+
+		VectorCopy( cg_missionHud.targetOrigin, markerPos );
+		markerPos[2] += 40.0f;
+		distUnits = Distance( cg.refdef.vieworg, cg_missionHud.targetOrigin );
+		distMeters = (int)( distUnits / 40.0f );
+
+		if ( cg_missionHud.activeObjType == 1 ) {
+			wpLabel = "HACK TERMINAL";
+			wpCol = colCyan;
+			if ( distUnits <= 112.0f ) {
+				prompt = "HOLD [USE] TO HACK TERMINAL";
+			}
+		} else if ( cg_missionHud.activeObjType == 2 ) {
+			wpLabel = "CAPTURE TARGET";
+			wpCol = colRed;
+			if ( distUnits <= 112.0f ) {
+				prompt = "HOLD [USE] TO SECURE TARGET";
+			}
+		} else if ( cg_missionHud.activeObjType == 3 ) {
+			wpLabel = "SABOTAGE TARGET";
+			wpCol = colRed;
+		} else if ( cg_missionHud.activeObjType == 4 ) {
+			wpLabel = "EXTRACT";
+			wpCol = colGreen;
+			if ( distUnits <= 128.0f ) {
+				prompt = "HOLD POSITION TO EXTRACT";
+			}
+		}
+
+		VectorSubtract( markerPos, cg.refdef.vieworg, toTarget );
+		inFront = ( DotProduct( toTarget, cg.refdef.viewaxis[0] ) > 0.0f ) ? qtrue : qfalse;
+		if ( inFront && CG_WorldCoordToScreenCoord( markerPos, &sx, &sy ) ) {
+			if ( sx < 24.0f ) sx = 24.0f;
+			if ( sx > SCREEN_WIDTH - 24.0f ) sx = SCREEN_WIDTH - 24.0f;
+			if ( sy < 24.0f ) sy = 24.0f;
+			if ( sy > SCREEN_HEIGHT - 24.0f ) sy = SCREEN_HEIGHT - 24.0f;
+		} else {
+			/* Clamp off-screen/behind-camera direction to screen edge */
+			float rightDot = -DotProduct( toTarget, cg.refdef.viewaxis[1] );
+			float upDot = -DotProduct( toTarget, cg.refdef.viewaxis[2] );
+			float mag = sqrtf( rightDot * rightDot + upDot * upDot );
+			if ( mag < 0.001f ) {
+				rightDot = 0.0f;
+				upDot = 1.0f;
+			} else {
+				rightDot /= mag;
+				upDot /= mag;
+			}
+			sx = ( SCREEN_WIDTH * 0.5f ) + rightDot * ( SCREEN_WIDTH * 0.44f );
+			sy = ( SCREEN_HEIGHT * 0.5f ) + upDot * ( SCREEN_HEIGHT * 0.40f );
+		}
+
+		CG_FillRect( sx - 5.0f, sy - 5.0f, 10.0f, 10.0f, bg );
+		CG_DrawRect( sx - 5.0f, sy - 5.0f, 10.0f, 10.0f, 1.5f, wpCol );
+		CG_DrawStringExt( (int)( sx - 36.0f ), (int)( sy + 8.0f ),
+			va( "%s %dm", wpLabel, distMeters ),
+			wpCol, qtrue, qfalse, 5, 8, 0 );
+
+		if ( prompt && activeBarPct < 1 ) {
+			float py = SCREEN_HEIGHT - 96.0f;
+			float pw = 240.0f;
+			float px = ( SCREEN_WIDTH - pw ) * 0.5f;
+			CG_FillRect( px, py, pw, 18.0f, bg );
+			CG_DrawRect( px, py, pw, 18.0f, 1.0f, wpCol );
+			CG_DrawStringExt( (int)( px + 16.0f ), (int)( py + 5.0f ), prompt, wpCol, qtrue, qfalse, 6, 9, 0 );
+		}
+	}
+
+	/* Center-bottom interaction progress bar */
+	if ( activeBarPct >= 1 && activeBarPct < 100 ) {
+		float bw = 220.0f;
+		float bh = 12.0f;
+		float bx = (SCREEN_WIDTH - bw) * 0.5f;
+		float by = SCREEN_HEIGHT - 84.0f;
+		CG_FillRect( bx, by, bw, bh, bg );
+		CG_FillRect( bx + 2.0f, by + 2.0f, (bw - 4.0f) * ( (float)activeBarPct / 100.0f ), bh - 4.0f, colAmber );
+		CG_DrawRect( bx, by, bw, bh, 1.0f, border );
+		if ( activeBarLabel ) {
+			CG_DrawStringExt( (int)bx, (int)(by - 12), activeBarLabel, colWhite, qtrue, qtrue, 6, 9, 0 );
+		}
+	}
+
+	/* End-of-mission outcome banner */
+	if ( cg_missionHud.status != 0 ) {
+		const char *banner = "MISSION ENDED";
+		float *bcol = colWhite;
+		float bw = 240.0f;
+		float bh = 28.0f;
+		float bx = (SCREEN_WIDTH - bw) * 0.5f;
+		float by = 110.0f;
+
+		if ( cg_missionHud.status == 1 ) {
+			banner = "MISSION COMPLETE";
+			bcol = colGreen;
+		} else if ( cg_missionHud.status == 2 ) {
+			banner = "MISSION FAILED";
+			bcol = colRed;
+		} else if ( cg_missionHud.status == 3 ) {
+			banner = "MISSION ABORTED";
+			bcol = colAmber;
+		}
+
+		CG_FillRect( bx, by, bw, bh, bg );
+		CG_DrawRect( bx, by, bw, bh, 1.5f, bcol );
+		CG_DrawStringExt( (int)(bx + 28), (int)(by + 8), banner, bcol, qtrue, qtrue, 10, 12, 0 );
+	}
 }
 
 qboolean CG_CullPointAndRadius( const vec3_t pt, float radius);

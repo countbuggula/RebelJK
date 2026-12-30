@@ -833,6 +833,84 @@ CG_ConfigStringModified
 extern int cgSiegeRoundState;
 extern int cgSiegeRoundTime;
 void CG_ParseSiegeObjectiveStatus(const char *str);
+
+cgMissionHud_t cg_missionHud;
+
+void CG_ParseMissionState( const char *str ) {
+	const char *p;
+	char tok[64];
+	int field = 0;
+	int objIdx = 0;
+
+	memset( &cg_missionHud, 0, sizeof( cg_missionHud ) );
+	if ( !str || !str[0] ) {
+		return;
+	}
+
+	p = str;
+	while ( *p ) {
+		int len = 0;
+		while ( *p && *p != '|' && len < (int)sizeof( tok ) - 1 ) {
+			tok[len++] = *p++;
+		}
+		tok[len] = '\0';
+		if ( *p == '|' ) {
+			p++;
+		}
+
+		if ( field == 0 ) {
+			cg_missionHud.status = atoi( tok );
+		} else if ( field == 1 ) {
+			cg_missionHud.alertRaised = atoi( tok );
+		} else if ( field == 2 ) {
+			cg_missionHud.timeLeftSec = atoi( tok );
+		} else if ( field == 3 ) {
+			cg_missionHud.garrisonAlive = atoi( tok );
+		} else if ( field == 4 ) {
+			cg_missionHud.garrisonPool = atoi( tok );
+		} else if ( field == 5 ) {
+			cg_missionHud.hasTarget = atoi( tok );
+		} else if ( field == 6 ) {
+			cg_missionHud.targetOrigin[0] = (float)atoi( tok );
+		} else if ( field == 7 ) {
+			cg_missionHud.targetOrigin[1] = (float)atoi( tok );
+		} else if ( field == 8 ) {
+			cg_missionHud.targetOrigin[2] = (float)atoi( tok );
+		} else if ( field == 9 ) {
+			cg_missionHud.activeObjType = atoi( tok );
+		} else if ( field == 10 ) {
+			cg_missionHud.objectiveCount = atoi( tok );
+			if ( cg_missionHud.objectiveCount > CG_MISSION_MAX_OBJS ) {
+				cg_missionHud.objectiveCount = CG_MISSION_MAX_OBJS;
+			}
+			cg_missionHud.active = qtrue;
+		} else if ( objIdx < cg_missionHud.objectiveCount && objIdx < CG_MISSION_MAX_OBJS ) {
+			cgMissionObjHud_t *o = &cg_missionHud.objectives[objIdx++];
+			const char *q = tok;
+			char sub[48];
+			int sf = 0;
+			while ( *q || sf < 4 ) {
+				int sl = 0;
+				while ( *q && *q != '~' && sl < (int)sizeof( sub ) - 1 ) {
+					sub[sl++] = *q++;
+				}
+				sub[sl] = '\0';
+				if ( *q == '~' ) {
+					q++;
+				}
+				if ( sf == 0 ) o->type = atoi( sub );
+				else if ( sf == 1 ) o->status = atoi( sub );
+				else if ( sf == 2 ) o->pct = atoi( sub );
+				else if ( sf == 3 ) Q_strncpyz( o->label, sub, sizeof( o->label ) );
+				sf++;
+				if ( !*q && sf >= 4 ) {
+					break;
+				}
+			}
+		}
+		field++;
+	}
+}
 void CG_ParseWeatherEffect(const char *str);
 extern void CG_ParseSiegeState(const char *str); //cg_main.c
 extern int cg_beatingSiegeTime;
@@ -1006,6 +1084,10 @@ static void CG_ConfigStringModified( void ) {
 	{
 		cg_beatingSiegeTime = atoi(str);
 		CG_SetSiegeTimerCvar ( cg_beatingSiegeTime );
+	}
+	else if ( num == CS_MISSION_STATE )
+	{
+		CG_ParseMissionState( str );
 	}
 	else if ( num >= CS_PLAYERS && num < CS_PLAYERS+MAX_CLIENTS )
 	{
@@ -1460,7 +1542,7 @@ static void CG_SiegeClassSelect_f( void ) {
 }
 
 static void CG_SiegeProfileMenu_f( void ) {
-	if ( !cg.demoPlayback ) {
+	if ( !cg.demoPlayback && !cg_missionHud.active ) {
 		trap->Cvar_Set( "ui_myteam", "3" );
 		trap->OpenUIMenu( UIMENU_PLAYERCONFIG ); //UIMENU_CLASSSEL
 	}
@@ -1487,7 +1569,7 @@ static void CG_NewForceRank_f( void ) {
 
 	trap->Cvar_Set( "ui_myteam", va( "%i", setTeam ) );
 
-	if ( !( trap->Key_GetCatcher() & KEYCATCH_UI ) && doMenu && !cg.demoPlayback )
+	if ( !( trap->Key_GetCatcher() & KEYCATCH_UI ) && doMenu && !cg.demoPlayback && !cg_missionHud.active )
 		trap->OpenUIMenu( UIMENU_PLAYERCONFIG );
 }
 

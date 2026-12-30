@@ -3234,7 +3234,7 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 
 			trap->Cvar_Set("ui_myteam", va("%i", es->bolt2));
 
-			if (!( trap->Key_GetCatcher() & KEYCATCH_UI ) && !es->bolt1)
+			if (!( trap->Key_GetCatcher() & KEYCATCH_UI ) && !es->bolt1 && !cg_missionHud.active)
 			{
 				trap->OpenUIMenu(UIMENU_PLAYERCONFIG);
 			}

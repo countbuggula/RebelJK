@@ -1081,6 +1081,8 @@ static void CG_RegisterSounds( void ) {
 		}
 	}
 
+	CG_ParseMissionState( CG_ConfigString( CS_MISSION_STATE ) );
+
 	cg.loadLCARSStage = 2;
 
 	// FIXME: only needed with item

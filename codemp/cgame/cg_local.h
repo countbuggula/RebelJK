@@ -2581,6 +2581,33 @@ void	CG_ClearLightStyles (void);
 void	CG_RunLightStyles (void);
 void	CG_SetLightstyle (int i);
 
+#define CG_MISSION_MAX_OBJS	8
+
+typedef struct cgMissionObjHud_s {
+	int		type;
+	int		status;
+	int		pct;
+	char	label[48];
+} cgMissionObjHud_t;
+
+typedef struct cgMissionHud_s {
+	qboolean			active;
+	int					status;
+	int					alertRaised;
+	int					timeLeftSec;
+	int					garrisonAlive;
+	int					garrisonPool;
+	int					hasTarget;
+	vec3_t				targetOrigin;
+	int					activeObjType;
+	int					objectiveCount;
+	cgMissionObjHud_t	objectives[CG_MISSION_MAX_OBJS];
+} cgMissionHud_t;
+
+extern cgMissionHud_t cg_missionHud;
+void	CG_ParseMissionState( const char *str );
+void	CG_DrawMissionHUD( void );
+
 /*
 Ghoul2 Insert End
 */

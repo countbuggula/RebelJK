@@ -1799,6 +1799,15 @@ void NPC_Think ( gentity_t *self)//, int msec )
 		return;
 	}
 
+	/* Keep server-side eyePoint/eyeAngles synced for LOS & FOV stealth checks (no client renders NPC bones server-side) */
+	{
+		float eyeZ = ( self->client->ps.viewheight > 0 ) ? (float)self->client->ps.viewheight : 24.0f;
+		self->client->renderInfo.eyePoint[0] = self->r.currentOrigin[0];
+		self->client->renderInfo.eyePoint[1] = self->r.currentOrigin[1];
+		self->client->renderInfo.eyePoint[2] = self->r.currentOrigin[2] + eyeZ;
+		VectorCopy( self->client->ps.viewangles, self->client->renderInfo.eyeAngles );
+	}
+
 	// see if NPC ai is frozen
 	if ( d_npcfreeze.value || (NPCS.NPC->r.svFlags&SVF_ICARUS_FREEZE) )
 	{

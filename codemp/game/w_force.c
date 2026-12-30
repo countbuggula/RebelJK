@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "b_local.h"
 #include "w_saber.h"
 #include "ai_main.h"
+#include "g_mission.h"
 #include "ghoul2/G2.h"
 
 #define METROID_JUMP 1
@@ -355,8 +356,12 @@ void WP_InitForcePowers( gentity_t *ent ) {
 		}
 	}
 
-	if ( ent->s.eType == ET_NPC )
+	if ( ent->s.eType == ET_NPC || G_Mission_IsActive() ) {
 		ent->client->sess.setForce = qtrue;
+		if ( G_Mission_IsActive() && ent->s.number < MAX_CLIENTS ) {
+			trap->SendServerCommand( ent->s.number, va( "nfr %i %i %i", g_maxForceRank.integer, 0, ent->client->sess.sessionTeam ) );
+		}
+	}
 	else if ( level.gametype == GT_SIEGE ) {
 		if ( !ent->client->sess.setForce ) {
 			ent->client->sess.setForce = qtrue;

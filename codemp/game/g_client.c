@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "g_local.h"
+#include "g_mission.h"
 #include "ghoul2/G2.h"
 #include "bg_saga.h"
 
@@ -4412,6 +4413,8 @@ void ClientSpawn(gentity_t *ent) {
 	// until all clients have been reconnected after map_restart
 	if ( ent->client->sess.spectatorState != SPECTATOR_FOLLOW )
 		ClientEndFrame( ent );
+
+	G_Mission_OnClientSpawn( ent );
 
 	// clear entity state values
 	BG_PlayerStateToEntityState( &client->ps, &ent->s, qtrue );
