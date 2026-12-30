@@ -16,6 +16,7 @@ typedef char mission_fp_count_check[( MISSION_NUM_FORCE_POWERS == NUM_FORCE_POWE
 #define MISSION_HUD_MAX_OBJS		8
 #define MISSION_MIN_SEPARATION_SQ	(256.0f * 256.0f)
 #define MISSION_RECOMMENDED_SEPARATION_SQ (512.0f * 512.0f)
+#define MISSION_MAX_TRANSPORT_COLLIDERS (6 * 6 * 3)
 
 typedef enum vipCaptureState_e {
 	VIP_NONE = 0,
@@ -497,7 +498,9 @@ static qboolean G_Mission_FindTransportSpot( const vec3_t anchor, vec3_t origin 
 static void G_Mission_SpawnTransport( const vec3_t anchor, const vec3_t angles ) {
 	const missionTransportDef_t *def = &g_missionState.transport;
 	vec3_t origin, modelAngles;
-	gentity_t *ent;
+	gentity_t *ent, *colliders[MISSION_MAX_TRANSPORT_COLLIDERS];
+	int count = 0, i, x, y, z, nx, nz, radius, halfHeight;
+	float yaw, cosine, sine;
 	if ( !G_Mission_FindTransportSpot( anchor, origin ) ) {
 		trap->Print( S_COLOR_YELLOW "G_Mission: no clear transport location near (%.0f %.0f %.0f)\n",
 			anchor[0], anchor[1], anchor[2] );
@@ -517,6 +520,54 @@ static void G_Mission_SpawnTransport( const vec3_t anchor, const vec3_t angles )
 	G_SetOrigin( ent, origin );
 	VectorCopy( angles, modelAngles );
 	G_SetAngles( ent, modelAngles );
+
+	/* Non-brush entity bounds have limited, symmetric network encoding. */
+	nx = (int)ceilf( def->radius / 180.0f );
+	nz = (int)ceilf( def->height / 446.0f );
+	radius = (int)ceilf( def->radius / nx );
+	halfHeight = (int)ceilf( def->height / ( 2 * nz ) );
+	yaw = DEG2RAD( angles[YAW] );
+	cosine = cosf( yaw );
+	sine = sinf( yaw );
+	for ( i = 0; i < ( def->box_count ? def->box_count : nx * nx * nz ); ++i ) {
+		vec3_t center;
+		int boxRadius, boxHalfHeight;
+		gentity_t *box = G_Spawn( qfalse );
+		if ( !box ) {
+			while ( count > 0 ) {
+				G_FreeEntity( colliders[--count] );
+			}
+			G_FreeEntity( ent );
+			trap->Print( S_COLOR_YELLOW "G_Mission: insufficient entities for transport collision\n" );
+			return;
+		}
+		colliders[count++] = box;
+		if ( def->box_count ) {
+			const missionTransportBox_t *shape = &def->boxes[i];
+			VectorSet( center, origin[0] + shape->center[0] * cosine - shape->center[1] * sine,
+				origin[1] + shape->center[0] * sine + shape->center[1] * cosine,
+				origin[2] + shape->center[2] );
+			boxRadius = (int)ceilf( shape->radius * ( fabsf( cosine ) + fabsf( sine ) ) );
+			boxHalfHeight = shape->half_height;
+		} else {
+			x = i % nx;
+			y = ( i / nx ) % nx;
+			z = i / ( nx * nx );
+			VectorSet( center, origin[0] + ( 2 * x + 1 - nx ) * radius,
+				origin[1] + ( 2 * y + 1 - nx ) * radius,
+				origin[2] - def->floor_offset + ( 2 * z + 1 ) * halfHeight );
+			boxRadius = radius;
+			boxHalfHeight = halfHeight;
+		}
+		box->classname = "mission_transport_collision";
+		box->s.eType = ET_GENERAL;
+		box->s.eFlags |= EF_NODRAW;
+		box->r.contents = CONTENTS_SOLID;
+		VectorSet( box->r.mins, -boxRadius, -boxRadius, -boxHalfHeight );
+		VectorSet( box->r.maxs, boxRadius, boxRadius, boxHalfHeight );
+		G_SetOrigin( box, center );
+		trap->LinkEntity( (sharedEntity_t *)box );
+	}
 	trap->LinkEntity( (sharedEntity_t *)ent );
 	VectorCopy( origin, g_missionState.transportOrigins[g_missionState.transportCount++] );
 	trap->Print( "G_Mission: transport at (%.0f %.0f %.0f)\n", origin[0], origin[1], origin[2] );

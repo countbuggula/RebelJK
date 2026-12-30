@@ -89,6 +89,22 @@ int main() {
 		assert( G_Mission_ParseTransportCatalogJson(
 			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":1024,"height":1024,"floor_offset":260}}})",
 			"a", &transport, err, sizeof( err ) ) );
+		assert( G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":100,"height":100,"floor_offset":50,"collision_boxes":[[20,0,0,20,30]]}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( transport.box_count == 1 && transport.boxes[0].center[0] == 20 && transport.boxes[0].half_height == 30 );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":100,"height":100,"floor_offset":50,"collision_boxes":[]}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":100,"height":100,"floor_offset":50,"collision_boxes":[[80,0,0,20,30]]}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":100,"height":100,"floor_offset":50,"collision_boxes":[[0,0,40,20,20]]}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":500,"height":500,"floor_offset":250,"collision_boxes":[[0,0,0,181,20]]}}})",
+			"a", &transport, err, sizeof( err ) ) );
 		assert( !G_Mission_ParseTransportCatalogJson(
 			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":1025,"height":727,"floor_offset":260}}})",
 			"a", &transport, err, sizeof( err ) ) );

@@ -221,8 +221,15 @@ transport by the manifest's `player.faction_id`. Each faction entry supplies
 a yaw-independent horizontal clearance bound, while height and floor offset
 describe the already-scaled model in game units. At the entrance and any
 separate extraction location, the game searches nearby for flat ground with
-clearance for those bounds. The transport is non-solid and does not change the
-extraction trigger. Missing or invalid catalog entries, models, or clear sites
+clearance for those bounds. Transports are solid and do not change the
+extraction trigger. Optional `collision_boxes` approximate the model with
+`[x, y, z, radius, half_height]` integer boxes in already-scaled model
+coordinates. Their horizontal footprint is square; centers rotate with the
+transport's yaw, and their axis-aligned footprint expands at other angles.
+Radii must be 1–180 and half-heights 1–223; each box must fit inside the
+catalog's clearance bounds at any yaw. Without boxes, collision conservatively
+covers the entire clearance volume, which may block empty space. Missing or
+invalid catalog entries, models, or clear sites
 produce a warning rather than preventing a mission; maps without enough space
 may therefore have no transport. Without a catalog, behavior is unchanged.
 Radius and height must each be between 8 and 1024 units; the floor offset must

@@ -550,6 +550,39 @@ extern "C" int G_Mission_ParseTransportCatalogJson( const char *jsonText, const 
 	outDef->height = static_cast<float>( height );
 	outDef->floor_offset = static_cast<float>( floorOffset );
 	outDef->scale_percent = static_cast<int>( scale );
+	if ( entry.contains( "collision_boxes" ) ) {
+		const json &boxes = entry["collision_boxes"];
+		if ( !boxes.is_array() || boxes.empty() || boxes.size() > MISSION_MAX_TRANSPORT_BOXES ) {
+			SetErr( errBuf, errBufSize, "Invalid transport collision boxes" );
+			return 0;
+		}
+		for ( const auto &box : boxes ) {
+			if ( !box.is_array() || box.size() != 5 ) {
+				SetErr( errBuf, errBufSize, "Invalid transport collision box" );
+				return 0;
+			}
+			for ( const auto &value : box ) {
+				if ( !value.is_number_integer() || value.get<double>() < -2048 || value.get<double>() > 2048 ) {
+					SetErr( errBuf, errBufSize, "Invalid transport collision box value" );
+					return 0;
+				}
+			}
+			const double x = box[0].get<double>(), y = box[1].get<double>(), z = box[2].get<double>();
+			const int boxRadius = box[3].get<int>(), halfHeight = box[4].get<int>();
+			if ( boxRadius < 1 || boxRadius > 180 || halfHeight < 1 || halfHeight > 223 ||
+				std::hypot( x, y ) + std::ceil( boxRadius * 1.414214 ) > radius ||
+				z - halfHeight < -floorOffset || z + halfHeight > height - floorOffset ) {
+				SetErr( errBuf, errBufSize, "Transport collision box exceeds supported bounds" );
+				return 0;
+			}
+			missionTransportBox_t &outBox = outDef->boxes[outDef->box_count++];
+			outBox.center[0] = static_cast<float>( x );
+			outBox.center[1] = static_cast<float>( y );
+			outBox.center[2] = static_cast<float>( z );
+			outBox.radius = boxRadius;
+			outBox.half_height = halfHeight;
+		}
+	}
 	SetErr( errBuf, errBufSize, "" );
 	return 1;
 }
