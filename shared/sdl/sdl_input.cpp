@@ -40,6 +40,8 @@ static qboolean mouseActive = qfalse;
 static mouseInputMode_t mouseMode = MOUSE_MODE_RAW;
 static qboolean uiCursorActive = qfalse;
 static qboolean hasNoWarpPos = qfalse;
+static qboolean noWarpRecenterPending = qfalse;
+static qboolean noWarpSuppressJump = qfalse;
 static int lastNoWarpX = 0, lastNoWarpY = 0;
 static int rawAnomalyCount = 0;
 static int warpAnomalyCount = 0;
@@ -459,6 +461,8 @@ static void IN_ApplyMouseCvar( void )
 	prevWarpDx = 0;
 	prevWarpDy = 0;
 	hasNoWarpPos = qfalse;
+	noWarpRecenterPending = qfalse;
+	noWarpSuppressJump = qfalse;
 
 	if ( in_mouse && in_mouse->integer == 2 ) {
 		mouseMode = MOUSE_MODE_WARP;
@@ -474,10 +478,68 @@ static void IN_ApplyMouseCvar( void )
 		} else if ( mouseMode == MOUSE_MODE_WARP ) {
 			Com_DPrintf( "IN_ApplyMouseCvar: Using warp relative mouse input\n" );
 		} else {
-			Com_DPrintf( "IN_ApplyMouseCvar: Using non-warping relative mouse input\n" );
+			Com_DPrintf( "IN_ApplyMouseCvar: Using window-position mouse input\n" );
 		}
 	} else {
 		Com_DPrintf( "IN_ApplyMouseCvar: SDL_SetHint failed to set \"SDL_MOUSE_RELATIVE_MODE_WARP\" hint\n" );
+	}
+}
+
+static void IN_UpdateWindowGrab( void )
+{
+	SDL_bool grab = ( cls.glconfig.isFullscreen || !in_nograb->integer ) ? SDL_TRUE : SDL_FALSE;
+	SDL_SetWindowGrab( SDL_window, grab );
+	if ( grab && !SDL_GetWindowGrab( SDL_window ) )
+		Com_Printf( "IN_Mouse: could not grab the mouse for the game window\n" );
+	if ( mouseMode == MOUSE_MODE_NOWARP ) {
+		hasNoWarpPos = qfalse;
+		noWarpRecenterPending = qfalse;
+		noWarpSuppressJump = qfalse;
+	}
+	in_nograb->modified = qfalse;
+}
+
+static void IN_NoWarpMotion( const SDL_MouseMotionEvent &motion, int eventTime )
+{
+	if ( !hasNoWarpPos ) {
+		lastNoWarpX = motion.x;
+		lastNoWarpY = motion.y;
+		hasNoWarpPos = qtrue;
+	}
+
+	int dx = motion.x - lastNoWarpX;
+	int dy = motion.y - lastNoWarpY;
+	int width = 0, height = 0;
+	SDL_GetWindowSize( SDL_window, &width, &height );
+	/* A KVM may send an absolute-position jump before or after the recenter event. */
+	if ( noWarpRecenterPending && motion.x == width / 2 && motion.y == height / 2 ) {
+		lastNoWarpX = motion.x;
+		lastNoWarpY = motion.y;
+		noWarpRecenterPending = qfalse;
+		noWarpSuppressJump = qtrue;
+		return;
+	}
+	if ( noWarpSuppressJump && ( dx || dy ) ) {
+		noWarpSuppressJump = qfalse;
+		if ( width > 0 && height > 0 && ( abs( dx ) > width / 4 || abs( dy ) > height / 4 ) ) {
+			lastNoWarpX = motion.x;
+			lastNoWarpY = motion.y;
+			return;
+		}
+	}
+	lastNoWarpX = motion.x;
+	lastNoWarpY = motion.y;
+	if ( dx || dy )
+		Sys_QueEvent( eventTime, SE_MOUSE, dx, dy, 0, NULL );
+
+	if ( !noWarpRecenterPending && SDL_GetWindowGrab( SDL_window ) && width >= 8 && height >= 8 &&
+		( motion.x < width / 8 || motion.x >= width - width / 8 ||
+		  motion.y < height / 8 || motion.y >= height - height / 8 ) ) {
+		lastNoWarpX = width / 2;
+		lastNoWarpY = height / 2;
+		noWarpRecenterPending = qtrue;
+		noWarpSuppressJump = qtrue;
+		SDL_WarpMouseInWindow( SDL_window, lastNoWarpX, lastNoWarpY );
 	}
 }
 
@@ -502,10 +564,8 @@ static void IN_ActivateMouse( void )
 	{
 		if ( !mouseActive )
 		{
-			SDL_SetWindowGrab( SDL_window, SDL_FALSE );
 			SDL_SetRelativeMouseMode( SDL_FALSE );
 			SDL_ShowCursor( SDL_DISABLE );
-			hasNoWarpPos = qfalse;
 			IN_GobbleMotionEvents( );
 		}
 	}
@@ -515,25 +575,12 @@ static void IN_ActivateMouse( void )
 		{
 			SDL_SetHint( SDL_HINT_MOUSE_RELATIVE_MODE_WARP, mouseMode == MOUSE_MODE_WARP ? "1" : "0" );
 			SDL_SetRelativeMouseMode( SDL_TRUE );
-			SDL_SetWindowGrab( SDL_window, SDL_TRUE );
-
 			IN_GobbleMotionEvents( );
 		}
-
-		// in_nograb makes no sense in fullscreen mode
-		if( !Cvar_VariableIntegerValue("r_fullscreen") )
-		{
-			if( in_nograb->modified || !mouseActive )
-			{
-				if( in_nograb->integer )
-					SDL_SetWindowGrab( SDL_window, SDL_FALSE );
-				else
-					SDL_SetWindowGrab( SDL_window, SDL_TRUE );
-
-				in_nograb->modified = qfalse;
-			}
-		}
 	}
+
+	if ( !mouseActive || in_nograb->modified )
+		IN_UpdateWindowGrab( );
 
 	mouseActive = qtrue;
 	uiCursorActive = qfalse;
@@ -570,6 +617,8 @@ static void IN_DeactivateMouse( qboolean showOsCursor, qboolean warpCenter )
 
 		mouseActive = qfalse;
 		hasNoWarpPos = qfalse;
+		noWarpRecenterPending = qfalse;
+		noWarpSuppressJump = qfalse;
 	}
 }
 
@@ -958,19 +1007,7 @@ static void IN_ProcessEvents( int eventTime )
 				{
 					if ( mouseMode == MOUSE_MODE_NOWARP )
 					{
-						if ( !hasNoWarpPos )
-						{
-							lastNoWarpX = e.motion.x;
-							lastNoWarpY = e.motion.y;
-							hasNoWarpPos = qtrue;
-							break;
-						}
-						int dx = e.motion.x - lastNoWarpX;
-						int dy = e.motion.y - lastNoWarpY;
-						lastNoWarpX = e.motion.x;
-						lastNoWarpY = e.motion.y;
-						if ( dx || dy )
-							Sys_QueEvent( eventTime, SE_MOUSE, dx, dy, 0, NULL );
+						IN_NoWarpMotion( e.motion, eventTime );
 						break;
 					}
 					if ( mouseMode == MOUSE_MODE_RAW )
@@ -1015,12 +1052,11 @@ static void IN_ProcessEvents( int eventTime )
 									{
 										mouseMode = MOUSE_MODE_NOWARP;
 										warpAnomalyCount = 0;
-										hasNoWarpPos = qfalse;
-										SDL_SetWindowGrab( SDL_window, SDL_FALSE );
 										SDL_SetRelativeMouseMode( SDL_FALSE );
 										SDL_ShowCursor( SDL_DISABLE );
+										IN_UpdateWindowGrab( );
 										IN_GobbleMotionEvents( );
-										Com_Printf( "IN_Mouse: Absolute pointer injection detected (e.g., Input Leap/Synergy/RDP); using non-warping relative deltas. For unlimited 360-degree turning over Input Leap, enable \"Use relative mouse moves\" on the server or use a local mouse.\n" );
+										Com_Printf( "IN_Mouse: Absolute pointer injection detected (e.g., Input Leap/Synergy/RDP); using window-position deltas. If turning stops, enable \"Use relative mouse moves\" on the server or use a local mouse.\n" );
 										break;
 									}
 									if ( ax > 200 || ay > 200 )

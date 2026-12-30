@@ -53,6 +53,12 @@ gcc -std=gnu11 -DARCH_STRING='"x86_64"' -D_GAME -ffunction-sections -fdata-secti
   -Ishared -Icodemp -Ilib tests/mission_placement_test.c -Wl,--gc-sections -lm \
   -o /tmp/rebeljk_tests/mission_placement_test
 /tmp/rebeljk_tests/mission_placement_test
+g++ -std=c++11 -DARCH_STRING='"x86_64"' -ffunction-sections -fdata-sections \
+  -Ishared -Icodemp -Ilib -Ilib/gsl-lite/include $(pkg-config --cflags sdl2) \
+  tests/sdl_mouse_lock_test.cpp -Wl,--gc-sections $(pkg-config --libs sdl2) \
+  -o /tmp/rebeljk_tests/sdl_mouse_lock_test
+# Requires an X11 display; an isolated virtual display also works.
+/tmp/rebeljk_tests/sdl_mouse_lock_test
 rm -rf /tmp/rebeljk_tests
 ```
 
@@ -100,7 +106,8 @@ Multiple jaPRO/MP code paths force joining clients into spectator mode or open t
 
 ### Linux X11 + Software KVM (Input Leap / Barrier / Synergy) & UI Cursor
 - When controlled over Input Leap / XTest on X11, SDL2 raw relative mode (`SDL_MOUSE_RELATIVE_MODE_WARP=0`) reads absolute root-window coordinates from XInput2 `XI_RawMotion`, producing huge positive `(dx, dy)` spikes that pin pitch straight down, spin yaw rapidly, and clamp the UI cursor off-screen.
-- `shared/sdl/sdl_input.cpp` implements `in_mouse` modes: `0` disabled, `1` auto (`RAW` → `WARP` → `NOWARP` fallback on XTest/KVM anomalies), `2` forced `WARP`, `3` forced `NOWARP` (non-warping window deltas). For unlimited 360° turning over Input Leap, enable "Use relative mouse moves" on the server or use a local mouse.
+- `shared/sdl/sdl_input.cpp` implements `in_mouse` modes: `0` disabled, `1` auto (`RAW` → `WARP` → `NOWARP` fallback on XTest/KVM anomalies), `2` forced `WARP`, `3` forced `NOWARP` (window-position deltas). For unlimited 360° turning over Input Leap, enable "Use relative mouse moves" on the server or use a local mouse.
+- While focused in gameplay, `in_nograb 0` (default) confines the mouse to the window, including in `NOWARP` mode; it recenters near edges. Set `in_nograb 1` to leave it unconfined in windowed mode. Menus, the windowed console, and focus loss release the grab. With absolute-position KVM input, enable the KVM's relative-move option if turning still stops or jumps.
 - `SE_MOUSE_ABS` (`shared/sys/sys_public.h`, `shared/sys/sys_event.cpp`, `UIVM_MouseAbsEvent` / `UI_MouseAbsEvent`) drives 1:1 absolute cursor positioning whenever `KEYCATCH_UI` is active, disabling relative mouse mode without warping.
 - `codemp/ui/ui_main.c` falls back to the generic `"cursor"` shader after `UI_LoadMenus()` (and draws a white L-shaped `UI_FillRect` fallback if no cursor shader exists), clamping coordinates to `[0, SCREEN_WIDTH - 2]` × `[0, SCREEN_HEIGHT - 2]`.
 - Keep `evNames[SE_MAX]` in `shared/sys/sys_event.cpp` aligned 1:1 with `sysEventType_t` in `shared/sys/sys_public.h`.

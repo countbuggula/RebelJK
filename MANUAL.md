@@ -2,6 +2,14 @@
 
 A short guide to what DevoJK adds and how to set it up. Everything here can be changed in the game under **Setup → DJK Settings**, which has two pages: **Vulkan** (the renderer) and **DevoGI** (lighting, baking, sabers and motion blur).
 
+## Windowed mouse capture
+
+The mouse is confined to the game window during focused gameplay by default.
+Opening a menu or the windowed console, or switching focus, releases it. To
+disable confinement in windowed mode, enter `in_nograb 1` in the console; use
+`in_nograb 0` to enable it again. With an absolute-position software KVM, turning
+may still stop or jump; enable relative mouse moves in the KVM or use a local mouse.
+
 ## What is DevoGI?
 
 DevoGI gives every map new lighting. It works out how light bounces around the map (global illumination), with soft shadows, darker corners and colour picked up from the walls. All of it is worked out once per map, "baked", and saved next to the map as a `_GI.DAT` file. After that, the map loads at normal speed with its new lighting.
