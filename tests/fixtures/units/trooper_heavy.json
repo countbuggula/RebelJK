@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "unit_type_id": "trooper_heavy",
+  "npc_template": "base_heavy_trooper",
+  "faction_role": "defender",
+  "model": "models/players/trooper_b",
+  "skin": "default",
+  "stats": {
+    "health": 110,
+    "armor": 40,
+    "aim": 4,
+    "reactions": 3,
+    "visrange": 1024,
+    "earshot": 1024,
+    "aggression": 4
+  },
+  "weapons": ["weapon_repeater", "weapon_detonator"],
+  "default_behavior": "guard_objective",
+  "reinforceable": true
+}

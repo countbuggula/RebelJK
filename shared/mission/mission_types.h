@@ -17,6 +17,8 @@ extern "C" {
 #define MISSION_MAX_WEAPONS			16
 #define MISSION_MAX_SECTORS			16
 #define MISSION_MAX_TROOP_TYPES		16
+#define MISSION_MAX_UNIT_DEFS		32
+#define MISSION_MAX_MARKERS			256
 #define MISSION_MAX_OBJECTIVES		16
 #define MISSION_MAX_DEPENDS			8
 #define MISSION_MAX_ESCORT_TARGETS	8
@@ -178,6 +180,36 @@ typedef struct missionTelemetry_s {
 	double	alert_raised_at_sec;
 	char	error_message[MISSION_MAX_ERROR_LEN];
 } missionTelemetry_t;
+
+typedef struct missionUnitDef_s {
+	int		schema_version;
+	char	unit_type_id[MISSION_MAX_ID_LEN];
+	char	npc_template[MISSION_MAX_ID_LEN];
+	char	faction_role[MISSION_MAX_ID_LEN];
+	char	model[MISSION_MAX_PATH_LEN];
+	char	skin[MISSION_MAX_ID_LEN];
+	int		health;
+	int		armor;
+	int		aim;
+	int		reactions;
+	int		visrange;
+	int		earshot;
+	int		aggression;
+	int		weapon_count;
+	char	weapons[MISSION_MAX_WEAPONS][MISSION_MAX_ID_LEN];
+	char	default_behavior[MISSION_MAX_ID_LEN];
+	int		reinforceable;
+} missionUnitDef_t;
+
+typedef struct missionMarker_s {
+	char	role[MISSION_MAX_ID_LEN];
+	char	tag[MISSION_MAX_ID_LEN];
+	char	sector[MISSION_MAX_ID_LEN];
+	char	patrol_group[MISSION_MAX_ID_LEN];
+	int		patrol_order;
+	float	origin[3];
+	float	angles[3];
+} missionMarker_t;
 
 typedef struct missionResult_s {
 	int						schema_version;

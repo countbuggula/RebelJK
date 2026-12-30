@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //
 
 #include "g_local.h"
+#include "g_mission.h"
 
 /*
   The purpose of G_Alloc is to efficiently allocate memory for objects
@@ -42,7 +43,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
   http://www.altdevblogaday.com/2011/02/12/alternatives-to-malloc-and-new/
 */
 
-#define POOLSIZE	(4 * 1024 * 1024) // (256*1024)
+#define POOLSIZE	(16 * 1024 * 1024) // (4*1024*1024)
 
 static char		memoryPool[POOLSIZE];
 static int		allocPoint;
@@ -60,6 +61,10 @@ void *G_Alloc( int size ) {
 	}
 
 	if ( allocPoint + size > POOLSIZE ) {
+		if ( G_Mission_IsActive() ) {
+			trap->Print( S_COLOR_RED "G_Alloc: memory pool exhausted during mission (%d bytes requested)!\n", size );
+			return NULL;
+		}
 		//trap->Error( ERR_DROP, "G_Alloc: failed on allocation of %i bytes\n", size ); // bk010103 - was %u, but is signed
 		trap->SendServerCommand(-1, "print \"Warning: G_Alloc failed!\n\"");
 		trap->SendConsoleCommand( EXEC_APPEND, "map_restart 0\n" );

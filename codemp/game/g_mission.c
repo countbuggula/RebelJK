@@ -2,6 +2,7 @@
 
 #include "g_local.h"
 #include "g_mission.h"
+#include "g_garrison.h"
 
 typedef struct missionState_s {
 	qboolean			active;
@@ -42,6 +43,8 @@ static void G_Mission_FlushResult( qboolean triggerQuit ) {
 	if ( !trap->Mission_WriteResult ) {
 		return;
 	}
+
+	G_Garrison_FillOutcome( &g_missionState.result.garrison_outcome );
 
 	len = G_Mission_SerializeResultJson( &g_missionState.result, g_missionResultBuf, sizeof( g_missionResultBuf ) );
 	if ( len <= 0 ) {
@@ -125,6 +128,8 @@ void G_Mission_Init( void ) {
 	}
 	g_missionState.result.garrison_outcome.remaining_pool = g_missionState.result.garrison_outcome.initial_total;
 
+	G_Garrison_Init( &g_missionState.manifest );
+
 	trap->Print( "=== Mission Loaded: %s | type=%s | template=%s | objectives=%d | garrison_total=%d ===\n",
 		g_missionState.manifest.mission_id,
 		G_Mission_TypeName( g_missionState.manifest.mission_type ),
@@ -137,6 +142,8 @@ void G_Mission_RunFrame( void ) {
 	if ( !g_missionState.active ) {
 		return;
 	}
+
+	G_Garrison_RunFrame();
 
 	if ( g_missionState.quitScheduled && level.time >= g_missionState.quitAtTime ) {
 		g_missionState.quitScheduled = qfalse;
@@ -188,6 +195,17 @@ void G_Mission_Finish( missionStatus_t status, const char *endReason, qboolean i
 		g_missionState.quitScheduled = qtrue;
 		g_missionState.quitAtTime = level.time + (int)( g_missionState.manifest.runtime.end_screen_delay_sec * 1000.0 );
 	}
+}
+
+void G_Mission_OnAlertRaised( void ) {
+	if ( !g_missionState.active || g_missionState.result.telemetry.alert_raised ) {
+		return;
+	}
+	g_missionState.result.telemetry.alert_raised = 1;
+	g_missionState.result.telemetry.has_alert_raised_at = 1;
+	g_missionState.result.telemetry.alert_raised_at_sec = ( level.time >= g_missionState.startTimeMs )
+		? (double)( level.time - g_missionState.startTimeMs ) / 1000.0
+		: 0.0;
 }
 
 void G_Mission_Shutdown( int restart ) {

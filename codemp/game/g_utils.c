@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_local.h"
 #include "bg_saga.h"
 #include "qcommon/q_shared.h"
+#include "g_mission.h"
 
 typedef struct shaderRemap_s {
   char oldShader[MAX_QPATH];
@@ -860,9 +861,13 @@ gentity_t *G_Spawn( qboolean essential ) {
 		}
 	}
 	if (!essential && (i > ENTITYNUM_MAX_NORMAL - 8)) { //Just dont spawn the bullet... TODO: add logical entities distinction maybe :/
-		return e;
+		return NULL;
 	}
 	if ( i > ENTITYNUM_MAX_NORMAL ) {
+		if ( G_Mission_IsActive() ) {
+			trap->Print( S_COLOR_RED "G_Spawn: entity limit reached during mission!\n" );
+			return NULL;
+		}
 		trap->SendServerCommand(-1, "print \"Warning: Entity limit reached!\n\"");
 		trap->SendConsoleCommand( EXEC_APPEND, "map_restart 0\n" );
 		return e;

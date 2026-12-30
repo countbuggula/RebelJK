@@ -421,3 +421,68 @@ extern "C" int G_Mission_SerializeResultJson( const missionResult_t *result, cha
 	outBuf[text.size()] = '\0';
 	return static_cast<int>( text.size() );
 }
+
+extern "C" int G_Mission_ParseUnitDefJson( const char *jsonText, missionUnitDef_t *outDef, char *errBuf, int errBufSize ) {
+	if ( !jsonText || !outDef ) {
+		SetErr( errBuf, errBufSize, "NULL unit definition text or output struct" );
+		return 0;
+	}
+
+	std::memset( outDef, 0, sizeof( *outDef ) );
+
+	json doc = json::parse( jsonText, nullptr, false );
+	if ( doc.is_discarded() || !doc.is_object() ) {
+		SetErr( errBuf, errBufSize, "Malformed unit definition JSON or root is not an object" );
+		return 0;
+	}
+
+	int schemaVersion = GetIntOr( doc, "schema_version", 0 );
+	if ( schemaVersion != MISSION_SCHEMA_VERSION ) {
+		SetErr( errBuf, errBufSize, "Unsupported unit definition schema_version (expected 1)" );
+		return 0;
+	}
+	outDef->schema_version = schemaVersion;
+
+	std::string unitTypeId = GetStringOr( doc, "unit_type_id", "" );
+	if ( unitTypeId.empty() ) {
+		SetErr( errBuf, errBufSize, "Missing or empty unit_type_id" );
+		return 0;
+	}
+	std::string npcTemplate = GetStringOr( doc, "npc_template", "" );
+	if ( npcTemplate.empty() ) {
+		SetErr( errBuf, errBufSize, "Missing or empty npc_template" );
+		return 0;
+	}
+
+	CopyCStr( outDef->unit_type_id, sizeof( outDef->unit_type_id ), unitTypeId );
+	CopyCStr( outDef->npc_template, sizeof( outDef->npc_template ), npcTemplate );
+	CopyCStr( outDef->faction_role, sizeof( outDef->faction_role ), GetStringOr( doc, "faction_role", "defender" ) );
+	CopyCStr( outDef->model, sizeof( outDef->model ), GetStringOr( doc, "model", "" ) );
+	CopyCStr( outDef->skin, sizeof( outDef->skin ), GetStringOr( doc, "skin", "" ) );
+	CopyCStr( outDef->default_behavior, sizeof( outDef->default_behavior ), GetStringOr( doc, "default_behavior", "patrol" ) );
+	outDef->reinforceable = GetBoolIntOr( doc, "reinforceable", 1 );
+
+	if ( doc.contains( "stats" ) && doc["stats"].is_object() ) {
+		const json &st = doc["stats"];
+		outDef->health = GetIntOr( st, "health", 0 );
+		outDef->armor = GetIntOr( st, "armor", 0 );
+		outDef->aim = GetIntOr( st, "aim", 0 );
+		outDef->reactions = GetIntOr( st, "reactions", 0 );
+		outDef->visrange = GetIntOr( st, "visrange", 0 );
+		outDef->earshot = GetIntOr( st, "earshot", 0 );
+		outDef->aggression = GetIntOr( st, "aggression", 0 );
+	}
+
+	if ( doc.contains( "weapons" ) && doc["weapons"].is_array() ) {
+		const json &weaps = doc["weapons"];
+		for ( size_t i = 0; i < weaps.size() && outDef->weapon_count < MISSION_MAX_WEAPONS; ++i ) {
+			if ( weaps[i].is_string() ) {
+				CopyCStr( outDef->weapons[outDef->weapon_count], MISSION_MAX_ID_LEN, weaps[i].get<std::string>() );
+				outDef->weapon_count++;
+			}
+		}
+	}
+
+	SetErr( errBuf, errBufSize, "" );
+	return 1;
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "unit_type_id": "officer_commander",
+  "npc_template": "base_officer_unit",
+  "faction_role": "defender",
+  "model": "models/players/officer_a",
+  "skin": "default",
+  "stats": {
+    "health": 85,
+    "armor": 25,
+    "aim": 4,
+    "reactions": 4,
+    "visrange": 1280,
+    "earshot": 1280,
+    "aggression": 3
+  },
+  "weapons": ["weapon_sidearm"],
+  "default_behavior": "guard_objective",
+  "reinforceable": true
+}

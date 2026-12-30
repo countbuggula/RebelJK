@@ -29,6 +29,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_saga.h"
 #include "b_local.h"
 #include "g_mission.h"
+#include "g_garrison.h"
 
 level_locals_t	level;
 
@@ -405,13 +406,16 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	navCalculatePaths	= ( trap->Nav_Load( mapname.string, ckSum.integer ) == qfalse );
 
 	// parse the key/value pairs and spawn gentities
+	G_Mission_ClearMarkers();
 	G_SpawnEntitiesFromString(qfalse);
 
 	//setup the warp functionality, and database stuff - japro
 	G_SpawnWarpLocationsFromCfg();
 	G_SpawnHoleFixes();
 	G_SpawnCosmeticUnlocks();
-	InitGameAccountStuff();
+	if ( !trap->Mission_IsActive || !trap->Mission_IsActive() ) {
+		InitGameAccountStuff();
+	}
 	SetGametypeFuncSolids();
 
 	// general initialization
@@ -561,8 +565,10 @@ void G_ShutdownGame( int restart ) {
 	G_Mission_Shutdown( restart );
 
 	//This is for the previous map, so do this here, not in initgame so cl->pers stuff does not get cleared.
-	G_AddSimpleStatsToFile();//Add previous maps stats from memory to file.
-	G_AddSimpleStatsToDB();//Add previous maps stats from file to database.  (use file incase database cant be written to, so the stats wont be lost.. we can just add them later).
+	if ( !G_Mission_IsActive() ) {
+		G_AddSimpleStatsToFile();//Add previous maps stats from memory to file.
+		G_AddSimpleStatsToDB();//Add previous maps stats from file to database.  (use file incase database cant be written to, so the stats wont be lost.. we can just add them later).
+	}
 
 //	trap->Print ("==== ShutdownGame ====\n");
 

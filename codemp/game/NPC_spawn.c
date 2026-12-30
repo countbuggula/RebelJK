@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_saga.h"
 #include "bg_vehicles.h"
 #include "g_nav.h"
+#include "g_garrison.h"
 
 extern void G_DebugPrint( int level, const char *format, ... );
 
@@ -1265,6 +1266,8 @@ void NPC_Begin (gentity_t *ent)
 			}
 		}
 	}
+
+	G_Garrison_OnNPCSpawned( ent );
 }
 
 gNPC_t *gNPCPtrs[MAX_GENTITIES];
@@ -1420,7 +1423,7 @@ gentity_t *NPC_Spawn_Do( gentity_t *ent )
 	//newent->client = (gclient_s *)G_Alloc (sizeof(gclient_s));
 	G_CreateFakeClient(newent->s.number, &newent->client);
 
-	newent->NPC->tempGoal = G_Spawn(qtrue);
+	newent->NPC->tempGoal = G_SpawnLogical();
 	
 	if ( newent->NPC->tempGoal == NULL ) 
 	{
@@ -1483,6 +1486,10 @@ gentity_t *NPC_Spawn_Do( gentity_t *ent )
 
  		if ( iVehIndex == VEHICLE_NONE )
 		{
+			if ( newent->NPC->tempGoal ) {
+				G_FreeEntity( newent->NPC->tempGoal );
+				newent->NPC->tempGoal = NULL;
+			}
 			G_FreeEntity( newent );
 			//get rid of the spawner, too, I guess
 			G_FreeEntity( ent );
@@ -1513,6 +1520,10 @@ gentity_t *NPC_Spawn_Do( gentity_t *ent )
 
 			default:
 				Com_Printf ( S_COLOR_RED "ERROR: Couldn't spawn NPC %s\n", ent->NPC_type );
+				if ( newent->NPC->tempGoal ) {
+					G_FreeEntity( newent->NPC->tempGoal );
+					newent->NPC->tempGoal = NULL;
+				}
 				G_FreeEntity( newent );
 				//get rid of the spawner, too, I guess
 				G_FreeEntity( ent );
@@ -1581,6 +1592,10 @@ gentity_t *NPC_Spawn_Do( gentity_t *ent )
 	if ( !NPC_ParseParms( ent->NPC_type, newent ) )
 	{
 		Com_Printf ( S_COLOR_RED "ERROR: Couldn't spawn NPC %s\n", ent->NPC_type );
+		if ( newent->NPC->tempGoal ) {
+			G_FreeEntity( newent->NPC->tempGoal );
+			newent->NPC->tempGoal = NULL;
+		}
 		G_FreeEntity( newent );
 		//get rid of the spawner, too, I guess
 		G_FreeEntity( ent );

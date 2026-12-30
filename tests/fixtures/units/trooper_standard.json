@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "unit_type_id": "trooper_standard",
+  "npc_template": "base_ranged_trooper",
+  "faction_role": "defender",
+  "model": "models/players/trooper_a",
+  "skin": "default",
+  "stats": {
+    "health": 60,
+    "armor": 0,
+    "aim": 3,
+    "reactions": 3,
+    "visrange": 1024,
+    "earshot": 1024,
+    "aggression": 3
+  },
+  "weapons": ["weapon_carbine"],
+  "default_behavior": "patrol",
+  "reinforceable": true
+}

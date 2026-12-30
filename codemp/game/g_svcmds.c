@@ -26,6 +26,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "g_local.h"
 #include "g_mission.h"
+#include "g_garrison.h"
 
 /*
 ==============================================================================
@@ -1647,6 +1648,10 @@ svcmd_t svcmds[] = {
 	{ "forceteam",					Svcmd_ForceTeam_f,					qfalse },
 	{ "gametype",					Svcmd_ChangeGametype_f,				qfalse },
 	{ "game_memory",				Svcmd_GameMem_f,					qfalse },
+
+	{ "garrison_alert",				Svcmd_GarrisonAlert_f,				qfalse },
+	{ "garrison_killwave",			Svcmd_GarrisonKillWave_f,			qfalse },
+	{ "garrison_status",			Svcmd_GarrisonStatus_f,				qfalse },
 
 	{ "listAdmins",					Svcmd_ListAdmins_f,					qfalse },
 

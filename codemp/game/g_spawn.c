@@ -309,6 +309,7 @@ void SP_path_corner (gentity_t *self);
 void SP_misc_teleporter_dest (gentity_t *self);
 void SP_misc_model(gentity_t *ent);
 void SP_misc_model_static(gentity_t *ent);
+void SP_mission_marker(gentity_t *ent);
 void SP_misc_model_breakable( gentity_t *ent ) ;
 void SP_misc_G2model(gentity_t *ent);
 void SP_misc_portal_camera(gentity_t *ent);
@@ -585,6 +586,7 @@ spawn_t	spawns[] = {
 	{ "misc_turretG2",					qfalse,	SP_misc_turretG2 },
 	{ "misc_weapon_shooter",			qfalse,	SP_misc_weapon_shooter },
 	{ "misc_weather_zone",				qfalse,	SP_misc_weather_zone },
+	{ "mission_marker",					qfalse,	SP_mission_marker },
 	{ "npc_alora",						qtrue,	SP_NPC_Alora },
 	{ "npc_bartender",					qtrue,	SP_NPC_Bartender },
 	{ "npc_bespincop",					qtrue,	SP_NPC_BespinCop },

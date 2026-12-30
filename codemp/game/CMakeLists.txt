@@ -55,6 +55,8 @@ set(MPGameGameFiles
 	"${MPDir}/game/g_combat.c"
 	"${MPDir}/game/g_cvar.c"
 	"${MPDir}/game/g_exphysics.c"
+	"${MPDir}/game/g_garrison.c"
+	"${MPDir}/game/g_garrison.h"
 	"${MPDir}/game/g_ICARUScb.c"
 	"${MPDir}/game/g_items.c"
 	"${MPDir}/game/g_log.c"
