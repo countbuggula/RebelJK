@@ -219,6 +219,10 @@ void WP_InitForcePowers( gentity_t *ent ) {
 		return;
 	}
 
+	if ( G_Mission_IsActive() && ent->s.number == 0 && G_Mission_ApplyPlayerForcePowers( ent ) ) {
+		return;
+	}
+
 	//rwwFIXMEFIXME: Temp
 	if ( ent->s.eType == ET_NPC && ent->s.number >= MAX_CLIENTS )
 		Q_strncpyz( userinfo, "forcepowers\\7-1-333003000313003120", sizeof( userinfo ) );

@@ -22,9 +22,16 @@ extern "C" {
 #define MISSION_MAX_OBJECTIVES		16
 #define MISSION_MAX_DEPENDS			8
 #define MISSION_MAX_ESCORT_TARGETS	8
+#define MISSION_NUM_FORCE_POWERS	18
 
 #define MISSION_MANIFEST_BUF_SIZE	65536
 #define MISSION_RESULT_BUF_SIZE		65536
+
+typedef enum missionForceAlign_e {
+	MISSION_ALIGN_NONE = 0,
+	MISSION_ALIGN_LIGHT = 1,
+	MISSION_ALIGN_DARK = 2
+} missionForceAlign_t;
 
 typedef enum missionStatus_e {
 	MISSION_STATUS_VICTORY = 0,
@@ -93,18 +100,51 @@ typedef struct missionMapDef_s {
 	double	time_limit_sec;
 } missionMapDef_t;
 
+typedef struct missionPlayerAttrs_s {
+	int						present;
+	int						combat;
+	int						espionage;
+	int						force_rating;
+	missionForceAlign_t		alignment;
+} missionPlayerAttrs_t;
+
 typedef struct missionPlayerDef_s {
-	char	faction_id[MISSION_MAX_ID_LEN];
-	char	archetype_id[MISSION_MAX_ID_LEN];
-	char	model[MISSION_MAX_PATH_LEN];
-	char	skin[MISSION_MAX_ID_LEN];
+	char					faction_id[MISSION_MAX_ID_LEN];
+	char					archetype_id[MISSION_MAX_ID_LEN];
+	char					model[MISSION_MAX_PATH_LEN];
+	char					skin[MISSION_MAX_ID_LEN];
+	int						health;
+	int						armor;
+	int						has_health;
+	int						has_armor;
+	char					spawn_tag[MISSION_MAX_ID_LEN];
+	int						weapon_count;
+	char					weapons[MISSION_MAX_WEAPONS][MISSION_MAX_ID_LEN];
+	char					starting_weapon[MISSION_MAX_ID_LEN];
+	missionPlayerAttrs_t	attributes;
+} missionPlayerDef_t;
+
+typedef struct missionResolvedLoadout_s {
 	int		health;
 	int		armor;
-	char	spawn_tag[MISSION_MAX_ID_LEN];
 	int		weapon_count;
 	char	weapons[MISSION_MAX_WEAPONS][MISSION_MAX_ID_LEN];
 	char	starting_weapon[MISSION_MAX_ID_LEN];
-} missionPlayerDef_t;
+	int		force_configured;
+	int		force_rank;
+	int		force_points_budget;
+	int		force_points_spent;
+	int		force_side;
+	int		force_power_level[MISSION_NUM_FORCE_POWERS];
+} missionResolvedLoadout_t;
+
+typedef struct missionTransportDef_s {
+	char	model[MISSION_MAX_ID_LEN];
+	float	radius;
+	float	height;
+	float	floor_offset;
+	int		scale_percent;
+} missionTransportDef_t;
 
 typedef struct missionGarrisonDef_s {
 	char					faction_id[MISSION_MAX_ID_LEN];

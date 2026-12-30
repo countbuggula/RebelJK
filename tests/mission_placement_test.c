@@ -12,6 +12,9 @@ static int markerCount;
 static vec3_t anchors[8];
 static int anchorCount;
 static float blockedX;
+static qboolean groundTrace;
+static qboolean allBlocked;
+static qboolean blockNegative;
 
 int Q_stricmp( const char *a, const char *b ) {
 	return strcasecmp( a, b );
@@ -40,11 +43,17 @@ static void TestTrace( trace_t *tr, const vec3_t start, const vec3_t mins, const
 	(void)mins; (void)maxs; (void)end; (void)pass; (void)mask;
 	(void)capsule; (void)flags; (void)lod;
 	memset( tr, 0, sizeof( *tr ) );
-	tr->startsolid = ( start[0] == blockedX );
+	tr->startsolid = allBlocked || ( blockNegative && start[0] < 0 ) || ( start[0] == blockedX );
+	if ( groundTrace ) {
+		tr->fraction = 0.5f;
+		tr->plane.normal[2] = 1.0f;
+		VectorSet( tr->endpos, start[0], start[1], 0 );
+	}
 }
 
 int main( void ) {
 	vec3_t origin, angles;
+	vec3_t transportAnchors[1];
 	gentity_t player;
 	gclient_t client;
 
@@ -121,6 +130,51 @@ int main( void ) {
 	origin[0] = 42;
 	G_Mission_SelectPlayerSpawn( &player, origin, angles );
 	assert( origin[0] == 42 );
+
+	groundTrace = qtrue;
+	blockedX = 180;
+	g_missionState.manifest.objective_count = 0;
+	g_missionState.transport.radius = 48;
+	g_missionState.transport.height = 60;
+	g_missionState.transport.floor_offset = 10;
+	VectorSet( origin, 100, 0, 24 );
+	assert( G_Mission_FindTransportSpot( origin, angles ) );
+	assert( angles[0] == 100 && angles[1] == 80 && angles[2] == 11 );
+	g_missionState.manifest.objective_count = 1;
+	g_missionState.manifest.objectives[0].type = MISSION_OBJ_HACK_TERMINAL;
+	g_missionState.objRt[0].hasAnchor = qtrue;
+	VectorSet( g_missionState.objRt[0].origin, 100, 80, 56 );
+	assert( G_Mission_FindTransportSpot( origin, angles ) );
+	assert( angles[0] == 20 && angles[1] == 0 );
+	g_missionState.manifest.objective_count = 0;
+	g_missionState.transportCount = 1;
+	VectorSet( g_missionState.transportOrigins[0], 100, 80, 11 );
+	assert( G_Mission_FindTransportSpot( origin, angles ) );
+	assert( angles[0] == 100 && angles[1] == -80 );
+	g_missionState.transportCount = 0;
+	allBlocked = qtrue;
+	assert( !G_Mission_FindTransportSpot( origin, angles ) );
+	allBlocked = qfalse;
+	blockNegative = qtrue;
+	blockedX = -9999;
+	markerCount = 0;
+	anchorCount = 1;
+	VectorSet( anchors[0], 300, 0, 24 );
+	g_missionState.manifest.objective_count = 0;
+	g_missionState.hasTransport = qtrue;
+	g_missionState.hasEntrance = qfalse;
+	VectorSet( origin, -1000, 0, 24 );
+	G_Mission_SelectPlayerSpawn( &player, origin, angles );
+	assert( origin[0] == 300 );
+	g_missionState.hasEntrance = qtrue;
+	VectorSet( origin, -1000, 0, 24 );
+	G_Mission_SelectPlayerSpawn( &player, origin, angles );
+	assert( origin[0] == -1000 );
+	VectorClear( transportAnchors[0] );
+	VectorSet( origin, 128, 0, 0 );
+	assert( !G_Mission_NeedsTransport( origin, transportAnchors, 1 ) );
+	origin[0] = 129;
+	assert( G_Mission_NeedsTransport( origin, transportAnchors, 1 ) );
 
 	puts( "PASS: mission placement" );
 	return 0;

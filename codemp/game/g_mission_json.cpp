@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <string>
 
 using nlohmann::json;
@@ -208,8 +209,25 @@ extern "C" int G_Mission_ParseManifestJson( const char *jsonText, missionManifes
 	CopyCStr( outManifest->player.archetype_id, sizeof( outManifest->player.archetype_id ), GetStringOr( playerObj, "archetype_id", "" ) );
 	CopyCStr( outManifest->player.model, sizeof( outManifest->player.model ), GetStringOr( playerObj, "model", "" ) );
 	CopyCStr( outManifest->player.skin, sizeof( outManifest->player.skin ), GetStringOr( playerObj, "skin", "default" ) );
+	outManifest->player.has_health = ( playerObj.contains( "health" ) && playerObj["health"].is_number_integer() && playerObj["health"].get<int>() > 0 ) ? 1 : 0;
+	outManifest->player.has_armor = ( playerObj.contains( "armor" ) && playerObj["armor"].is_number_integer() && playerObj["armor"].get<int>() >= 0 ) ? 1 : 0;
 	outManifest->player.health = GetIntOr( playerObj, "health", 100 );
 	outManifest->player.armor = GetIntOr( playerObj, "armor", 0 );
+	if ( playerObj.contains( "attributes" ) && playerObj["attributes"].is_object() ) {
+		const json &attr = playerObj["attributes"];
+		std::string alignStr = GetStringOr( attr, "alignment", "none" );
+		outManifest->player.attributes.present = 1;
+		outManifest->player.attributes.combat = GetIntOr( attr, "combat", 50 );
+		outManifest->player.attributes.espionage = GetIntOr( attr, "espionage", 0 );
+		outManifest->player.attributes.force_rating = GetIntOr( attr, "force_rating", 0 );
+		if ( !alignStr.empty() && ( alignStr == "light" || alignStr == "LIGHT" || alignStr == "Light" ) ) {
+			outManifest->player.attributes.alignment = MISSION_ALIGN_LIGHT;
+		} else if ( !alignStr.empty() && ( alignStr == "dark" || alignStr == "DARK" || alignStr == "Dark" ) ) {
+			outManifest->player.attributes.alignment = MISSION_ALIGN_DARK;
+		} else {
+			outManifest->player.attributes.alignment = MISSION_ALIGN_NONE;
+		}
+	}
 	CopyCStr( outManifest->player.spawn_tag, sizeof( outManifest->player.spawn_tag ), GetStringOr( playerObj, "spawn_tag", "" ) );
 	CopyCStr( outManifest->player.starting_weapon, sizeof( outManifest->player.starting_weapon ), GetStringOr( playerObj, "starting_weapon", "" ) );
 	if ( playerObj.contains( "weapons" ) && playerObj["weapons"].is_array() ) {
@@ -485,4 +503,379 @@ extern "C" int G_Mission_ParseUnitDefJson( const char *jsonText, missionUnitDef_
 
 	SetErr( errBuf, errBufSize, "" );
 	return 1;
+}
+
+extern "C" int G_Mission_ParseTransportCatalogJson( const char *jsonText, const char *factionId, missionTransportDef_t *outDef, char *errBuf, int errBufSize ) {
+	if ( !jsonText || !factionId || !outDef ) {
+		SetErr( errBuf, errBufSize, "NULL transport catalog input" );
+		return 0;
+	}
+	std::memset( outDef, 0, sizeof( *outDef ) );
+	json doc = json::parse( jsonText, nullptr, false );
+	if ( doc.is_discarded() || !doc.is_object() || !doc.contains( "schema_version" ) ||
+		!doc["schema_version"].is_number_integer() || doc["schema_version"] != 1 ||
+		!doc.contains( "factions" ) || !doc["factions"].is_object() ) {
+		SetErr( errBuf, errBufSize, "Invalid transport catalog" );
+		return 0;
+	}
+	const json &factions = doc["factions"];
+	if ( !factions.contains( factionId ) || !factions[factionId].is_object() ) {
+		SetErr( errBuf, errBufSize, "No transport definition for player faction" );
+		return 0;
+	}
+	const json &entry = factions[factionId];
+	std::string model = GetStringOr( entry, "model", "" );
+	if ( !IsSafeTemplateId( model ) || model.compare( 0, 7, "models/" ) != 0 ||
+		model.size() < 5 || model.compare( model.size() - 4, 4, ".md3" ) != 0 ) {
+		SetErr( errBuf, errBufSize, "Transport model must be a safe models/*.md3 path shorter than 64 characters" );
+		return 0;
+	}
+	double radius = GetDoubleOr( entry, "radius", -1.0 );
+	double height = GetDoubleOr( entry, "height", -1.0 );
+	double floorOffset = GetDoubleOr( entry, "floor_offset", -1.0 );
+	if ( entry.contains( "scale_percent" ) && !entry["scale_percent"].is_number_integer() ) {
+		SetErr( errBuf, errBufSize, "Invalid transport scale" );
+		return 0;
+	}
+	double scale = GetDoubleOr( entry, "scale_percent", 100.0 );
+	if ( !std::isfinite( radius ) || radius < 8.0 || radius > 1024.0 ||
+		!std::isfinite( height ) || height < 8.0 || height > 1024.0 ||
+		!std::isfinite( floorOffset ) || floorOffset < 0.0 || floorOffset > height ||
+		scale < 1 || scale > 1000 ) {
+		SetErr( errBuf, errBufSize, "Invalid transport bounds or scale" );
+		return 0;
+	}
+	CopyCStr( outDef->model, sizeof( outDef->model ), model );
+	outDef->radius = static_cast<float>( radius );
+	outDef->height = static_cast<float>( height );
+	outDef->floor_offset = static_cast<float>( floorOffset );
+	outDef->scale_percent = static_cast<int>( scale );
+	SetErr( errBuf, errBufSize, "" );
+	return 1;
+}
+
+namespace {
+
+static void AddUniqueWeapon( missionResolvedLoadout_t *out, const char *weaponId ) {
+	if ( !out || !weaponId || !weaponId[0] ) {
+		return;
+	}
+	for ( int i = 0; i < out->weapon_count; ++i ) {
+		if ( std::strcmp( out->weapons[i], weaponId ) == 0 ) {
+			return;
+		}
+	}
+	if ( out->weapon_count < MISSION_MAX_WEAPONS ) {
+		CopyCStr( out->weapons[out->weapon_count], MISSION_MAX_ID_LEN, weaponId );
+		out->weapon_count++;
+	}
+}
+
+static bool HasWeaponInLoadout( const missionResolvedLoadout_t *out, const char *weaponId ) {
+	for ( int i = 0; i < out->weapon_count; ++i ) {
+		if ( std::strcmp( out->weapons[i], weaponId ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+struct ForcePurchase {
+	int power;
+	int rank;
+};
+
+static void TryBuyPower( missionResolvedLoadout_t *out, const int costTable[MISSION_NUM_FORCE_POWERS][4], int *remaining, int power, int rank ) {
+	if ( power < 0 || power >= MISSION_NUM_FORCE_POWERS || rank < 1 || rank > 3 ) {
+		return;
+	}
+	if ( out->force_power_level[power] != rank - 1 ) {
+		return;
+	}
+	int cost = costTable[power][rank];
+	if ( cost <= *remaining ) {
+		out->force_power_level[power] = rank;
+		*remaining -= cost;
+		out->force_points_spent += cost;
+	}
+}
+
+} // namespace
+
+extern "C" void G_Mission_ResolvePlayerLoadout( const missionPlayerDef_t *player, missionType_t missionType, missionResolvedLoadout_t *out ) {
+	if ( !out ) {
+		return;
+	}
+	std::memset( out, 0, sizeof( *out ) );
+	if ( !player ) {
+		out->health = 100;
+		out->armor = 0;
+		return;
+	}
+
+	// Force power indices match forcePowers_t in codemp/qcommon/q_shared.h (0..17)
+	enum {
+		M_FP_HEAL = 0,
+		M_FP_LEVITATION = 1,
+		M_FP_SPEED = 2,
+		M_FP_PUSH = 3,
+		M_FP_PULL = 4,
+		M_FP_TELEPATHY = 5,
+		M_FP_GRIP = 6,
+		M_FP_LIGHTNING = 7,
+		M_FP_RAGE = 8,
+		M_FP_PROTECT = 9,
+		M_FP_ABSORB = 10,
+		M_FP_TEAM_HEAL = 11,
+		M_FP_TEAM_FORCE = 12,
+		M_FP_DRAIN = 13,
+		M_FP_SEE = 14,
+		M_FP_SABER_OFFENSE = 15,
+		M_FP_SABER_DEFENSE = 16,
+		M_FP_SABERTHROW = 17
+	};
+
+	// Costs match bgForcePowerCost in codemp/game/bg_misc.c verbatim
+	static const int kForceCost[MISSION_NUM_FORCE_POWERS][4] = {
+		{ 0, 2, 4, 6 }, // M_FP_HEAL
+		{ 0, 0, 2, 6 }, // M_FP_LEVITATION
+		{ 0, 2, 4, 6 }, // M_FP_SPEED
+		{ 0, 1, 3, 6 }, // M_FP_PUSH
+		{ 0, 1, 3, 6 }, // M_FP_PULL
+		{ 0, 4, 6, 8 }, // M_FP_TELEPATHY
+		{ 0, 1, 3, 6 }, // M_FP_GRIP
+		{ 0, 2, 5, 8 }, // M_FP_LIGHTNING
+		{ 0, 4, 6, 8 }, // M_FP_RAGE
+		{ 0, 2, 5, 8 }, // M_FP_PROTECT
+		{ 0, 1, 3, 6 }, // M_FP_ABSORB
+		{ 0, 1, 3, 6 }, // M_FP_TEAM_HEAL (never purchased solo)
+		{ 0, 1, 3, 6 }, // M_FP_TEAM_FORCE (never purchased solo)
+		{ 0, 2, 4, 6 }, // M_FP_DRAIN
+		{ 0, 2, 5, 8 }, // M_FP_SEE
+		{ 0, 1, 5, 8 }, // M_FP_SABER_OFFENSE
+		{ 0, 1, 5, 8 }, // M_FP_SABER_DEFENSE
+		{ 0, 4, 6, 8 }  // M_FP_SABERTHROW
+	};
+
+	// Backwards-compatible legacy path when player.attributes is absent
+	if ( !player->attributes.present ) {
+		out->health = ( player->health > 0 ) ? player->health : 100;
+		out->armor = ( player->armor >= 0 ) ? player->armor : 0;
+		for ( int i = 0; i < player->weapon_count && i < MISSION_MAX_WEAPONS; ++i ) {
+			AddUniqueWeapon( out, player->weapons[i] );
+		}
+		if ( player->starting_weapon[0] ) {
+			CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), player->starting_weapon );
+		} else if ( out->weapon_count > 0 ) {
+			CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), out->weapons[0] );
+		}
+		return;
+	}
+
+	const int combat = player->attributes.combat;
+	const int espionage = player->attributes.espionage;
+	const int forceRating = player->attributes.force_rating;
+	const bool hasBlade = ( forceRating >= 80 );
+
+	// 1. Health & Shields (armor) from combat skill (floor 25 HP; >100 adds shields capped at 100)
+	if ( player->has_health ) {
+		out->health = player->health;
+	} else if ( combat <= 100 ) {
+		int hp = combat;
+		if ( hp < 25 ) hp = 25;
+		out->health = hp;
+	} else {
+		out->health = 100;
+	}
+
+	if ( player->has_armor ) {
+		out->armor = player->armor;
+	} else if ( combat > 100 ) {
+		int shields = combat - 100;
+		if ( shields > 100 ) shields = 100;
+		out->armor = shields;
+	} else {
+		out->armor = 0;
+	}
+
+	// 2. Force rank & 8-tier mastery point budget
+	out->force_configured = 1;
+	if ( forceRating < 10 ) {
+		out->force_rank = 0;
+		out->force_points_budget = 0;
+	} else if ( forceRating < 20 ) {
+		out->force_rank = 1;
+		out->force_points_budget = 5;
+	} else if ( forceRating < 40 ) {
+		out->force_rank = 2;
+		out->force_points_budget = 10;
+	} else if ( forceRating < 60 ) {
+		out->force_rank = 3;
+		out->force_points_budget = 20;
+	} else if ( forceRating < 80 ) {
+		out->force_rank = 4;
+		out->force_points_budget = 30;
+	} else if ( forceRating < 100 ) {
+		out->force_rank = 5;
+		out->force_points_budget = 50;
+	} else if ( forceRating < 120 ) {
+		out->force_rank = 6;
+		out->force_points_budget = 75;
+	} else {
+		out->force_rank = 7;
+		out->force_points_budget = 100;
+	}
+
+	if ( out->force_rank >= 1 ) {
+		const bool isDark = ( player->attributes.alignment == MISSION_ALIGN_DARK );
+		const bool isEspionage = ( missionType == MISSION_TYPE_ESPIONAGE );
+		int remaining = out->force_points_budget;
+
+		out->force_side = isDark ? 2 : 1;
+		// Free rank-1 Force Jump for Force users (0 cost in bgForcePowerCost)
+		out->force_power_level[M_FP_LEVITATION] = 1;
+
+		// Deterministic tiered purchase list (no team powers, no opposite-side powers)
+		ForcePurchase plan[64];
+		int planCount = 0;
+		auto pushBuy = [&plan, &planCount]( int p, int r ) {
+			if ( planCount < 64 ) {
+				plan[planCount].power = p;
+				plan[planCount].rank = r;
+				planCount++;
+			}
+		};
+
+		// Blade fundamentals first for force_rating >= 80 (rank 5+)
+		if ( hasBlade ) {
+			pushBuy( M_FP_SABER_OFFENSE, 1 );
+			pushBuy( M_FP_SABER_DEFENSE, 1 );
+		}
+
+		// Pass 1: Rank 1 core & alignment essentials
+		if ( isEspionage ) {
+			pushBuy( M_FP_SEE, 1 );
+			pushBuy( M_FP_SPEED, 1 );
+			if ( !isDark ) {
+				pushBuy( M_FP_TELEPATHY, 1 );
+			}
+		}
+		pushBuy( M_FP_PUSH, 1 );
+		pushBuy( M_FP_PULL, 1 );
+		if ( !isEspionage ) {
+			pushBuy( M_FP_SEE, 1 );
+			pushBuy( M_FP_SPEED, 1 );
+		}
+		if ( isDark ) {
+			pushBuy( M_FP_GRIP, 1 );
+			pushBuy( M_FP_LIGHTNING, 1 );
+			pushBuy( M_FP_DRAIN, 1 );
+			pushBuy( M_FP_RAGE, 1 );
+		} else {
+			pushBuy( M_FP_HEAL, 1 );
+			pushBuy( M_FP_ABSORB, 1 );
+			pushBuy( M_FP_PROTECT, 1 );
+			if ( !isEspionage ) {
+				pushBuy( M_FP_TELEPATHY, 1 );
+			}
+		}
+
+		// Pass 2: Rank 2 upgrades (+ Saber Throw 1 for blade bearers)
+		if ( hasBlade ) {
+			pushBuy( M_FP_SABER_OFFENSE, 2 );
+			pushBuy( M_FP_SABER_DEFENSE, 2 );
+			pushBuy( M_FP_SABERTHROW, 1 );
+		}
+		pushBuy( M_FP_LEVITATION, 2 );
+		if ( isEspionage ) {
+			pushBuy( M_FP_SPEED, 2 );
+			pushBuy( M_FP_SEE, 2 );
+			if ( !isDark ) {
+				pushBuy( M_FP_TELEPATHY, 2 );
+			}
+		}
+		if ( isDark ) {
+			pushBuy( M_FP_GRIP, 2 );
+			pushBuy( M_FP_LIGHTNING, 2 );
+			pushBuy( M_FP_DRAIN, 2 );
+			pushBuy( M_FP_RAGE, 2 );
+		} else {
+			pushBuy( M_FP_HEAL, 2 );
+			pushBuy( M_FP_PROTECT, 2 );
+			pushBuy( M_FP_ABSORB, 2 );
+			if ( !isEspionage ) {
+				pushBuy( M_FP_TELEPATHY, 2 );
+			}
+		}
+		pushBuy( M_FP_PUSH, 2 );
+		pushBuy( M_FP_PULL, 2 );
+		if ( !isEspionage ) {
+			pushBuy( M_FP_SPEED, 2 );
+			pushBuy( M_FP_SEE, 2 );
+		}
+
+		// Pass 3: Rank 3 mastery
+		if ( hasBlade ) {
+			pushBuy( M_FP_SABER_OFFENSE, 3 );
+			pushBuy( M_FP_SABER_DEFENSE, 3 );
+			pushBuy( M_FP_SABERTHROW, 2 );
+		}
+		pushBuy( M_FP_LEVITATION, 3 );
+		if ( isDark ) {
+			pushBuy( M_FP_LIGHTNING, 3 );
+			pushBuy( M_FP_GRIP, 3 );
+			pushBuy( M_FP_DRAIN, 3 );
+			pushBuy( M_FP_RAGE, 3 );
+		} else {
+			pushBuy( M_FP_HEAL, 3 );
+			pushBuy( M_FP_PROTECT, 3 );
+			pushBuy( M_FP_ABSORB, 3 );
+			pushBuy( M_FP_TELEPATHY, 3 );
+		}
+		pushBuy( M_FP_PUSH, 3 );
+		pushBuy( M_FP_PULL, 3 );
+		pushBuy( M_FP_SPEED, 3 );
+		pushBuy( M_FP_SEE, 3 );
+		if ( hasBlade ) {
+			pushBuy( M_FP_SABERTHROW, 3 );
+		}
+
+		for ( int i = 0; i < planCount; ++i ) {
+			TryBuyPower( out, kForceCost, &remaining, plan[i].power, plan[i].rank );
+		}
+	}
+
+	// 3. Weapon allocation from combat, espionage, and Force blade threshold
+	if ( player->weapon_count > 0 ) {
+		for ( int i = 0; i < player->weapon_count && i < MISSION_MAX_WEAPONS; ++i ) {
+			AddUniqueWeapon( out, player->weapons[i] );
+		}
+	} else {
+		AddUniqueWeapon( out, "weapon_sidearm" );
+		if ( hasBlade ) {
+			AddUniqueWeapon( out, "weapon_blade" );
+		}
+		if ( combat >= 50 )  AddUniqueWeapon( out, "weapon_carbine" );
+		if ( combat >= 65 )  AddUniqueWeapon( out, "weapon_shotgun" );
+		if ( combat >= 80 )  AddUniqueWeapon( out, "weapon_repeater" );
+		if ( combat >= 95 )  AddUniqueWeapon( out, "weapon_emp" );
+		if ( combat >= 110 ) AddUniqueWeapon( out, "weapon_launcher" );
+
+		if ( espionage >= 50 ) AddUniqueWeapon( out, "weapon_detonator" );
+		if ( espionage >= 65 ) AddUniqueWeapon( out, "weapon_mine" );
+		if ( espionage >= 75 ) AddUniqueWeapon( out, "weapon_sniper" );
+		if ( espionage >= 90 ) AddUniqueWeapon( out, "weapon_satchel" );
+	}
+
+	if ( player->starting_weapon[0] && HasWeaponInLoadout( out, player->starting_weapon ) ) {
+		CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), player->starting_weapon );
+	} else if ( hasBlade && combat < 50 && HasWeaponInLoadout( out, "weapon_blade" ) ) {
+		CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), "weapon_blade" );
+	} else if ( HasWeaponInLoadout( out, "weapon_carbine" ) ) {
+		CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), "weapon_carbine" );
+	} else if ( HasWeaponInLoadout( out, "weapon_sidearm" ) ) {
+		CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), "weapon_sidearm" );
+	} else if ( out->weapon_count > 0 ) {
+		CopyCStr( out->starting_weapon, sizeof( out->starting_weapon ), out->weapons[0] );
+	}
 }

@@ -4,7 +4,9 @@
 #include "g_mission.h"
 #include "g_garrison.h"
 
-extern void ChangeWeapon( gentity_t *ent, int newWeapon );
+extern qboolean G_SaberModelSetup( gentity_t *ent );
+
+typedef char mission_fp_count_check[( MISSION_NUM_FORCE_POWERS == NUM_FORCE_POWERS ) ? 1 : -1];
 
 #define MISSION_INTERACT_RANGE_SQ	(104.0f * 104.0f)
 #define MISSION_EXTRACT_RANGE_SQ	(128.0f * 128.0f)
@@ -50,7 +52,12 @@ typedef struct missionState_s {
 	qboolean			hasEntrance;
 	vec3_t				entranceOrigin;
 	vec3_t				entranceAngles;
+	qboolean			hasTransport;
+	missionTransportDef_t transport;
+	int					transportCount;
+	vec3_t				transportOrigins[MISSION_MAX_OBJECTIVES + 1];
 	missionManifest_t	manifest;
+	missionResolvedLoadout_t resolvedLoadout;
 	missionResult_t		result;
 	missionObjRuntime_t	objRt[MISSION_MAX_OBJECTIVES];
 } missionState_t;
@@ -405,6 +412,126 @@ static void G_Mission_SabotageDie( gentity_t *self, gentity_t *inflictor, gentit
 	G_FreeEntity( self );
 }
 
+static void G_Mission_LoadTransport( void ) {
+	char json[8192], error[MISSION_MAX_ERROR_LEN];
+	fileHandle_t f = 0;
+	int len = trap->FS_Open( "data/mission_transports.json", &f, FS_READ );
+	if ( !f ) {
+		return;
+	}
+	if ( len <= 0 || len >= (int)sizeof( json ) ) {
+		trap->FS_Close( f );
+		trap->Print( S_COLOR_YELLOW "G_Mission: invalid transport catalog size\n" );
+		return;
+	}
+	trap->FS_Read( json, len, f );
+	trap->FS_Close( f );
+	json[len] = '\0';
+	if ( !G_Mission_ParseTransportCatalogJson( json, g_missionState.manifest.player.faction_id,
+		&g_missionState.transport, error, sizeof( error ) ) ) {
+		trap->Print( S_COLOR_YELLOW "G_Mission: transport catalog: %s\n", error );
+		return;
+	}
+	f = 0;
+	len = trap->FS_Open( g_missionState.transport.model, &f, FS_READ );
+	if ( f ) {
+		trap->FS_Close( f );
+	}
+	if ( len <= 0 || !f ) {
+		trap->Print( S_COLOR_YELLOW "G_Mission: transport model '%s' is missing\n", g_missionState.transport.model );
+		return;
+	}
+	g_missionState.hasTransport = qtrue;
+}
+
+static qboolean G_Mission_FindTransportSpot( const vec3_t anchor, vec3_t origin ) {
+	static const float directions[8][2] = {
+		{ 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 },
+		{ 0.707107f, 0.707107f }, { -0.707107f, 0.707107f },
+		{ -0.707107f, -0.707107f }, { 0.707107f, -0.707107f }
+	};
+	const missionTransportDef_t *def = &g_missionState.transport;
+	vec3_t mins, maxs, start, end;
+	float distance = def->radius + 32.0f;
+	int i, j;
+	VectorSet( mins, -def->radius, -def->radius, 0 );
+	VectorSet( maxs, def->radius, def->radius, def->height );
+	for ( i = 0; i < 8; ++i ) {
+		trace_t tr;
+		qboolean nearObjective = qfalse;
+		VectorSet( start, anchor[0] + directions[i][0] * distance,
+			anchor[1] + directions[i][1] * distance, anchor[2] + 32.0f );
+		VectorCopy( start, end );
+		end[2] -= 160.0f;
+		for ( j = 0; j < g_missionState.manifest.objective_count; ++j ) {
+			const missionObjRuntime_t *rt = &g_missionState.objRt[j];
+			if ( rt->hasAnchor && g_missionState.manifest.objectives[j].type != MISSION_OBJ_EXTRACT_ZONE &&
+				DistanceSquared( start, rt->origin ) < distance * distance ) {
+				nearObjective = qtrue;
+				break;
+			}
+		}
+		if ( nearObjective ) {
+			continue;
+		}
+		for ( j = 0; j < g_missionState.transportCount; ++j ) {
+			const float *placed = g_missionState.transportOrigins[j];
+			if ( start[0] > placed[0] - 2 * def->radius && start[0] < placed[0] + 2 * def->radius &&
+				start[1] > placed[1] - 2 * def->radius && start[1] < placed[1] + 2 * def->radius ) {
+				break;
+			}
+		}
+		if ( j < g_missionState.transportCount ) {
+			continue;
+		}
+		trap->Trace( &tr, start, mins, maxs, end, ENTITYNUM_NONE, MASK_SOLID, qfalse, 0, 0 );
+		if ( !tr.startsolid && !tr.allsolid && tr.fraction < 1.0f && tr.plane.normal[2] >= 0.7f ) {
+			VectorCopy( tr.endpos, origin );
+			origin[2] += def->floor_offset + 1.0f;
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static void G_Mission_SpawnTransport( const vec3_t anchor, const vec3_t angles ) {
+	const missionTransportDef_t *def = &g_missionState.transport;
+	vec3_t origin, modelAngles;
+	gentity_t *ent;
+	if ( !G_Mission_FindTransportSpot( anchor, origin ) ) {
+		trap->Print( S_COLOR_YELLOW "G_Mission: no clear transport location near (%.0f %.0f %.0f)\n",
+			anchor[0], anchor[1], anchor[2] );
+		return;
+	}
+	ent = G_Spawn( qtrue );
+	if ( !ent ) {
+		trap->Print( S_COLOR_YELLOW "G_Mission: failed to allocate transport entity\n" );
+		return;
+	}
+	ent->classname = "mission_transport";
+	ent->s.eType = ET_GENERAL;
+	ent->s.modelindex = G_ModelIndex( def->model );
+	ent->s.iModelScale = def->scale_percent;
+	VectorSet( ent->r.mins, -def->radius, -def->radius, -def->floor_offset );
+	VectorSet( ent->r.maxs, def->radius, def->radius, def->height - def->floor_offset );
+	G_SetOrigin( ent, origin );
+	VectorCopy( angles, modelAngles );
+	G_SetAngles( ent, modelAngles );
+	trap->LinkEntity( (sharedEntity_t *)ent );
+	VectorCopy( origin, g_missionState.transportOrigins[g_missionState.transportCount++] );
+	trap->Print( "G_Mission: transport at (%.0f %.0f %.0f)\n", origin[0], origin[1], origin[2] );
+}
+
+static qboolean G_Mission_NeedsTransport( const vec3_t anchor, vec3_t *previousAnchors, int count ) {
+	int i;
+	for ( i = 0; i < count; ++i ) {
+		if ( DistanceSquared( anchor, previousAnchors[i] ) <= MISSION_EXTRACT_RANGE_SQ ) {
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
 static void G_Mission_SpawnObjectives( void ) {
 	int i, pass;
 	if ( g_missionState.objsSpawned ) {
@@ -444,6 +571,23 @@ static void G_Mission_SpawnObjectives( void ) {
 							def->id, g_missionState.manifest.objectives[j].id );
 					}
 				}
+			}
+		}
+	}
+
+	if ( g_missionState.hasTransport ) {
+		vec3_t transportAnchors[MISSION_MAX_OBJECTIVES + 1];
+		int transportCount = 1;
+		VectorCopy( g_missionState.entranceOrigin, transportAnchors[0] );
+		G_Mission_SpawnTransport( g_missionState.entranceOrigin, g_missionState.entranceAngles );
+		for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+			missionObjRuntime_t *rt = &g_missionState.objRt[i];
+			if ( g_missionState.manifest.objectives[i].type != MISSION_OBJ_EXTRACT_ZONE || !rt->hasAnchor ) {
+				continue;
+			}
+			if ( G_Mission_NeedsTransport( rt->origin, transportAnchors, transportCount ) ) {
+				VectorCopy( rt->origin, transportAnchors[transportCount++] );
+				G_Mission_SpawnTransport( rt->origin, rt->angles );
 			}
 		}
 	}
@@ -578,6 +722,7 @@ void G_Mission_Init( void ) {
 	g_missionState.startTimeMs = level.time;
 	g_missionState.lastFrameMs = level.time;
 	g_missionState.hudDirty = 1;
+	G_Mission_ResolvePlayerLoadout( &g_missionState.manifest.player, g_missionState.manifest.mission_type, &g_missionState.resolvedLoadout );
 
 	/* Initialize result document from manifest */
 	g_missionState.result.schema_version = MISSION_SCHEMA_VERSION;
@@ -608,6 +753,7 @@ void G_Mission_Init( void ) {
 	}
 	g_missionState.result.garrison_outcome.remaining_pool = g_missionState.result.garrison_outcome.initial_total;
 
+	G_Mission_LoadTransport();
 	G_Garrison_Init( &g_missionState.manifest );
 	G_Mission_PublishHudState( qtrue );
 
@@ -654,10 +800,75 @@ void G_Mission_SelectPlayerSpawn( gentity_t *ent, vec3_t origin, vec3_t angles )
 		} else {
 			trap->Print( S_COLOR_YELLOW "G_Mission: player spawn marker is blocked; using stock spawn\n" );
 		}
+	} else if ( count == 0 && g_missionState.hasTransport && !g_missionState.hasEntrance ) {
+		vec3_t transportOrigin;
+		if ( !G_Mission_FindTransportSpot( origin, transportOrigin ) ) {
+			for ( i = 0; i < G_Garrison_GetFallbackAnchorCount(); ++i ) {
+				trace_t tr;
+				vec3_t candidate, candidateAngles;
+				vec3_t mins = { -15, -15, DEFAULT_MINS_2 };
+				vec3_t maxs = { 15, 15, DEFAULT_MAXS_2 };
+				if ( !G_Garrison_GetFallbackAnchor( i, candidate, candidateAngles ) ) {
+					continue;
+				}
+				trap->Trace( &tr, candidate, mins, maxs, candidate, ent->s.number,
+					MASK_PLAYERSOLID, qfalse, 0, 0 );
+				if ( !tr.startsolid && !tr.allsolid && G_Mission_FindTransportSpot( candidate, transportOrigin ) ) {
+					VectorCopy( candidate, origin );
+					VectorCopy( candidateAngles, angles );
+					trap->Print( "G_Mission: selected stock spawn with transport clearance\n" );
+					break;
+				}
+			}
+		}
 	}
 }
 
+qboolean G_Mission_ApplyPlayerForcePowers( gentity_t *ent ) {
+	const missionResolvedLoadout_t *r = &g_missionState.resolvedLoadout;
+	int i;
+	int firstActive = -1;
+
+	if ( !g_missionState.active || !ent || !ent->client || ent->s.number != 0 || !r->force_configured ) {
+		return qfalse;
+	}
+
+	ent->client->ps.fd.forceRank = r->force_rank;
+	ent->client->ps.fd.forceSide = r->force_side;
+	ent->client->ps.fd.forcePowersKnown = 0;
+
+	for ( i = 0; i < NUM_FORCE_POWERS; ++i ) {
+		int lvl = r->force_power_level[i];
+		ent->client->ps.fd.forcePowerLevel[i] = lvl;
+		ent->client->ps.fd.forcePowerBaseLevel[i] = lvl;
+		if ( lvl > 0 ) {
+			ent->client->ps.fd.forcePowersKnown |= ( 1 << i );
+			if ( firstActive < 0 && i != FP_LEVITATION &&
+				i != FP_SABER_OFFENSE && i != FP_SABER_DEFENSE && i != FP_SABERTHROW ) {
+				firstActive = i;
+			}
+		}
+	}
+
+	ent->client->ps.fd.forceUsingAdded = 0;
+	ent->client->ps.fd.forcePower = ent->client->ps.fd.forcePowerMax = ( r->force_rank > 0 ) ? ammoData[AMMO_FORCE].max : 0;
+	ent->client->ps.fd.forcePowerSelected = ( firstActive >= 0 ) ? firstActive : 0;
+
+	if ( r->force_power_level[FP_SABER_OFFENSE] >= FORCE_LEVEL_1 ) {
+		int style = r->force_power_level[FP_SABER_OFFENSE];
+		if ( style > FORCE_LEVEL_3 ) style = FORCE_LEVEL_3;
+		ent->client->ps.fd.saberAnimLevel = style;
+	} else {
+		ent->client->ps.fd.saberAnimLevel = FORCE_LEVEL_1;
+	}
+
+	ent->client->sess.setForce = qtrue;
+	trap->SendServerCommand( ent->s.number, va( "nfr %i %i %i", r->force_rank, 0, ent->client->sess.sessionTeam ) );
+	return qtrue;
+}
+
 void G_Mission_OnClientSpawn( gentity_t *ent ) {
+	const missionResolvedLoadout_t *r = &g_missionState.resolvedLoadout;
 	int i;
 	if ( !g_missionState.active || !ent || !ent->client || ent->s.number != 0 ) {
 		return;
@@ -670,25 +881,38 @@ void G_Mission_OnClientSpawn( gentity_t *ent ) {
 			g_missionState.entranceOrigin[0], g_missionState.entranceOrigin[1], g_missionState.entranceOrigin[2] );
 	}
 
-	/* Apply generic loadout overrides */
-	if ( g_missionState.manifest.player.health > 0 ) {
+	/* Apply resolved HP & armor (from player.attributes or explicit manifest values) */
+	if ( r->health > 0 ) {
 		ent->health = ent->client->pers.maxHealth =
 			ent->client->ps.stats[STAT_MAX_HEALTH] =
-			ent->client->ps.stats[STAT_HEALTH] = g_missionState.manifest.player.health;
+			ent->client->ps.stats[STAT_HEALTH] = r->health;
 	}
-	if ( g_missionState.manifest.player.armor >= 0 ) {
-		ent->client->ps.stats[STAT_ARMOR] = g_missionState.manifest.player.armor;
+	if ( r->armor >= 0 ) {
+		ent->client->ps.stats[STAT_ARMOR] = r->armor;
 	}
 
-	if ( g_missionState.manifest.player.weapon_count > 0 ) {
+	/* Apply resolved weapons and per-ammo starting caps */
+	if ( r->weapon_count > 0 ) {
 		int weapBits = 0;
-		int startWeap = G_Garrison_MapWeaponName( g_missionState.manifest.player.starting_weapon );
+		int startWeap = G_Garrison_MapWeaponName( r->starting_weapon );
 		int firstWeap = WP_NONE;
-		for ( i = 0; i < g_missionState.manifest.player.weapon_count; ++i ) {
-			int w = G_Garrison_MapWeaponName( g_missionState.manifest.player.weapons[i] );
+		for ( i = 0; i < r->weapon_count; ++i ) {
+			int w = G_Garrison_MapWeaponName( r->weapons[i] );
 			if ( w > WP_NONE && w < WP_NUM_WEAPONS ) {
+				int ammoIdx = weaponData[w].ammoIndex;
+				int amt = 200;
 				weapBits |= ( 1 << w );
-				ent->client->ps.ammo[weaponData[w].ammoIndex] = 200;
+				if ( ammoIdx == AMMO_THERMAL || ammoIdx == AMMO_TRIPMINE || ammoIdx == AMMO_DETPACK ) {
+					amt = 6;
+				} else if ( ammoIdx == AMMO_ROCKETS ) {
+					amt = 10;
+				}
+				if ( ammoIdx > AMMO_NONE && ammoIdx < AMMO_MAX ) {
+					if ( ammoData[ammoIdx].max > 0 && amt > ammoData[ammoIdx].max ) {
+						amt = ammoData[ammoIdx].max;
+					}
+					ent->client->ps.ammo[ammoIdx] = amt;
+				}
 				if ( firstWeap == WP_NONE ) {
 					firstWeap = w;
 				}
@@ -700,9 +924,27 @@ void G_Mission_OnClientSpawn( gentity_t *ent ) {
 				startWeap = firstWeap;
 			}
 			ent->client->ps.weapon = startWeap;
-			ChangeWeapon( ent, startWeap );
+			ent->s.weapon = startWeap;
+			ent->client->ps.weaponstate = WEAPON_READY;
+			if ( weapBits & ( 1 << WP_SABER ) ) {
+				if ( !ent->client->saber[0].model[0] ) {
+					WP_SaberInitBladeData( ent );
+					G_SaberModelSetup( ent );
+				}
+				if ( startWeap == WP_SABER ) {
+					ent->client->ps.saberHolstered = 0;
+				}
+			}
 		}
 	}
+
+	if ( r->force_configured && r->force_rank == 0 ) {
+		ent->client->ps.fd.forcePower = ent->client->ps.fd.forcePowerMax = 0;
+	}
+
+	trap->Print( "G_Mission: player loadout HP=%d Armor=%d Weapons=%d ForceRank=%d (%d/%d pts, side=%d)\n",
+		ent->health, ent->client->ps.stats[STAT_ARMOR], r->weapon_count,
+		r->force_rank, r->force_points_spent, r->force_points_budget, r->force_side );
 
 	ent->flags &= ~FL_NOTARGET;
 	ent->client->tempSpectate = 0;

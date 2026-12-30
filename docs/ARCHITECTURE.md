@@ -215,6 +215,22 @@ the absence of a safe fallback, ends the mission with an explicit error.
 These are straight-line distances, not guarantees of navigable routes; map
 authors must provide reachable, suitably separated locations.
 
+An optional VFS file `data/mission_transports.json` selects a decorative MD3
+transport by the manifest's `player.faction_id`. Each faction entry supplies
+`model`, `radius`, `height`, `floor_offset`, and `scale_percent`: the radius is
+a yaw-independent horizontal clearance bound, while height and floor offset
+describe the already-scaled model in game units. At the entrance and any
+separate extraction location, the game searches nearby for flat ground with
+clearance for those bounds. The transport is non-solid and does not change the
+extraction trigger. Missing or invalid catalog entries, models, or clear sites
+produce a warning rather than preventing a mission; maps without enough space
+may therefore have no transport. Without a catalog, behavior is unchanged.
+Radius and height must each be between 8 and 1024 units; the floor offset must
+be between zero and height. Author landing areas to accommodate the intended
+model dimensions rather than shrinking transports to fit existing maps.
+On stock maps without mission markers, the first player spawn can be moved to
+another clear stock spawn when necessary to find a suitable nearby site.
+
 ### Deterministic Runtime Assembly
 Given `seed`, `facility_tier`, and `active_sectors`, `g_mission.c`:
 1. Seals sector bulkhead doors belonging to inactive wings (updating door lock state and navigation passability).
@@ -250,11 +266,17 @@ All engine schemas, keys, and sample values are strictly generic and franchise-a
     "archetype_id": "operative_recon",
     "model": "models/players/operative_a",
     "skin": "default",
-    "health": 100,
-    "armor": 50,
     "spawn_tag": "entry_dock_west",
-    "weapons": ["weapon_sidearm", "weapon_carbine", "weapon_detonator"],
-    "starting_weapon": "weapon_carbine"
+    "attributes": {
+      "combat": 78,
+      "espionage": 84,
+      "force_rating": 65,
+      "alignment": "light"
+    },
+    "health": 0,
+    "armor": -1,
+    "weapons": [],
+    "starting_weapon": ""
   },
   "garrison": {
     "faction_id": "faction_defender",
@@ -301,6 +323,12 @@ All engine schemas, keys, and sample values are strictly generic and franchise-a
   }
 }
 ```
+
+#### Optional `player.attributes` Derivation Rules
+When `player.attributes` is supplied, the server resolves player health, shields, weapons, and Force powers automatically without menus (explicit `health > 0`, `armor >= 0`, or non-empty `weapons[]` still override the derived value):
+- **Health & Shields (`combat`):** `combat <= 100` → `health = clamp(combat, 25, 100)`, `armor = 0`; `combat > 100` → `health = 100`, `armor = clamp(combat - 100, 0, 100)`.
+- **Weapons:** Always includes `weapon_sidearm`. Combat breakpoints add `weapon_carbine` (`50+`), `weapon_shotgun` (`65+`), `weapon_repeater` (`80+`), `weapon_emp` (`95+`), `weapon_launcher` (`110+`). Espionage breakpoints add `weapon_detonator` (`50+`), `weapon_mine` (`65+`), `weapon_sniper` (`75+`), `weapon_satchel` (`90+`). `force_rating >= 80` adds `weapon_blade` and blade powers.
+- **Force Mastery & Auto-Purchase (`force_rating`, `alignment`):** 8-tier mastery buckets (`0–9: 0/0`, `10–19: 1/5`, `20–39: 2/10`, `40–59: 3/20`, `60–79: 4/30`, `80–99: 5/50`, `100–119: 6/75`, `120+: 7/100`). Rank `0` zeroes all 18 powers (including Jump). Ranks `1–7` auto-purchase using `bgForcePowerCost`, excluding team powers (`FP_TEAM_HEAL`, `FP_TEAM_FORCE`) and restricting alignment powers to `"light"` or `"dark"` (weighting sight/speed/mind-control earlier on `espionage` missions).
 
 #### Objective Parameter Variants (`capture` & `sabotage`)
 All standard mission types follow with an `extract_zone` objective depending on the primary objective(s):

@@ -12,6 +12,7 @@
 
 extern "C" int G_Mission_ParseManifestJson( const char *jsonText, missionManifest_t *outManifest, char *errBuf, int errBufSize );
 extern "C" int G_Mission_ParseUnitDefJson( const char *jsonText, missionUnitDef_t *outDef, char *errBuf, int errBufSize );
+extern "C" int G_Mission_ParseTransportCatalogJson( const char *jsonText, const char *factionId, missionTransportDef_t *outDef, char *errBuf, int errBufSize );
 
 static std::string LoadFile( const char *path ) {
 	std::ifstream f( path );
@@ -74,7 +75,42 @@ int main() {
 		assert( G_Mission_ParseUnitDefJson( missingTemplate.c_str(), &u, err, sizeof( err ) ) == 0 );
 	}
 
-	// 3. Parse 100-troop garrison stress manifest fixture
+	// 3. Transport catalog selects the player faction and rejects unsafe models or bounds.
+	{
+		missionTransportDef_t transport;
+		const char *catalog = R"({"schema_version":1,"factions":{
+			"faction_a":{"model":"models/vehicles/a.md3","radius":48,"height":60,"floor_offset":10,"scale_percent":50},
+			"faction_b":{"model":"models/vehicles/b.md3","radius":80,"height":100,"floor_offset":20}
+		}})";
+		assert( G_Mission_ParseTransportCatalogJson( catalog, "faction_a", &transport, err, sizeof( err ) ) );
+		assert( std::strcmp( transport.model, "models/vehicles/a.md3" ) == 0 && transport.scale_percent == 50 );
+		assert( G_Mission_ParseTransportCatalogJson( catalog, "faction_b", &transport, err, sizeof( err ) ) );
+		assert( std::strcmp( transport.model, "models/vehicles/b.md3" ) == 0 && transport.scale_percent == 100 );
+		assert( G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":1024,"height":1024,"floor_offset":260}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":1025,"height":727,"floor_offset":260}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":523,"height":1025,"floor_offset":260}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson( catalog, "unknown", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/../a.md3","radius":48,"height":60,"floor_offset":10}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":48,"height":60,"floor_offset":61}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":48,"height":60,"floor_offset":10,"scale_percent":"50"}}})",
+			"a", &transport, err, sizeof( err ) ) );
+		assert( !G_Mission_ParseTransportCatalogJson(
+			R"({"schema_version":1,"factions":{"a":{"model":"models/a.md3","radius":48,"height":60,"floor_offset":10,"scale_percent":4294967396}}})",
+			"a", &transport, err, sizeof( err ) ) );
+	}
+
+	// 4. Parse 100-troop garrison stress manifest fixture
 	{
 		missionManifest_t m;
 		std::string txt = LoadFile( "tests/fixtures/mission_manifest_garrison_stress.json" );
