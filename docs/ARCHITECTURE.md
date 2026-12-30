@@ -204,6 +204,17 @@ Template `.bsp` maps place lightweight point/brush entities using a single gener
 | `cover_slot` | Optional runtime cover prop anchor toggled by seed. |
 | `turret_slot` | Optional defensive emplacement anchor toggled by `facility_tier`. |
 
+The actual player spawn is the entrance. A matching `player_spawn` marker is
+used when clear; otherwise the normal map spawn is retained. Extraction uses
+its tagged or first `extract_zone` marker, or the entrance if none exists.
+Other objectives use their tagged marker, a safe role marker, or the farthest
+clear stock spawn anchor from the entrance. Objective anchors must be at least
+256 units from both entrance and extraction; distances under 512 units from
+either generate a warning. A blocked or too-close tagged objective, or
+the absence of a safe fallback, ends the mission with an explicit error.
+These are straight-line distances, not guarantees of navigable routes; map
+authors must provide reachable, suitably separated locations.
+
 ### Deterministic Runtime Assembly
 Given `seed`, `facility_tier`, and `active_sectors`, `g_mission.c`:
 1. Seals sector bulkhead doors belonging to inactive wings (updating door lock state and navigation passability).

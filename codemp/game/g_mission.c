@@ -12,6 +12,8 @@ extern void ChangeWeapon( gentity_t *ent, int newWeapon );
 #define MISSION_SPAWN_DELAY_MS		500
 #define MISSION_HUD_UPDATE_MS		200
 #define MISSION_HUD_MAX_OBJS		8
+#define MISSION_MIN_SEPARATION_SQ	(256.0f * 256.0f)
+#define MISSION_RECOMMENDED_SEPARATION_SQ (512.0f * 512.0f)
 
 typedef enum vipCaptureState_e {
 	VIP_NONE = 0,
@@ -45,6 +47,9 @@ typedef struct missionState_s {
 	int					lastHudUpdateMs;
 	int					lastFrameMs;
 	int					hudDirty;
+	qboolean			hasEntrance;
+	vec3_t				entranceOrigin;
+	vec3_t				entranceAngles;
 	missionManifest_t	manifest;
 	missionResult_t		result;
 	missionObjRuntime_t	objRt[MISSION_MAX_OBJECTIVES];
@@ -275,17 +280,59 @@ static void G_Mission_UpdateDependencies( void ) {
 	}
 }
 
+static qboolean G_Mission_ObjectiveAnchorClear( int objIdx, const vec3_t origin ) {
+	const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[objIdx];
+	trace_t tr;
+	vec3_t mins, maxs;
+	int i;
+
+	if ( def->type == MISSION_OBJ_EXTRACT_ZONE ) {
+		return qtrue;
+	}
+	if ( DistanceSquared( origin, g_missionState.entranceOrigin ) < MISSION_MIN_SEPARATION_SQ ) {
+		return qfalse;
+	}
+	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+		const missionObjRuntime_t *other = &g_missionState.objRt[i];
+		if ( i != objIdx && other->hasAnchor ) {
+			float minDistSq = g_missionState.manifest.objectives[i].type == MISSION_OBJ_EXTRACT_ZONE
+				? MISSION_MIN_SEPARATION_SQ : ( 96.0f * 96.0f );
+			if ( DistanceSquared( origin, other->origin ) < minDistSq ) {
+				return qfalse;
+			}
+		}
+	}
+	if ( def->type != MISSION_OBJ_HACK_TERMINAL && def->type != MISSION_OBJ_DESTROY_TARGET ) {
+		return qtrue;
+	}
+	if ( def->type == MISSION_OBJ_HACK_TERMINAL ) {
+		VectorSet( mins, -18, -18, 0 );
+		VectorSet( maxs, 18, 18, 52 );
+	} else {
+		VectorSet( mins, -24, -24, 0 );
+		VectorSet( maxs, 24, 24, 64 );
+	}
+	trap->Trace( &tr, origin, mins, maxs, origin, ENTITYNUM_NONE, MASK_PLAYERSOLID, qfalse, 0, 0 );
+	return !tr.startsolid && !tr.allsolid;
+}
+
 static qboolean G_Mission_ResolveObjectiveAnchor( int objIdx, vec3_t outOrigin, vec3_t outAngles ) {
 	const missionObjectiveDef_t *def = &g_missionState.manifest.objectives[objIdx];
 	const char *role = G_Mission_RoleForObjType( def->type );
 	int count = G_Mission_GetMarkerCount();
+	const missionMarker_t *best = NULL;
+	float bestDist = -1.0f;
 	int i;
 
-	/* 1. Exact role + slot_tag match */
+	/* An explicit tag is authoritative; do not silently substitute an unsafe marker. */
 	if ( def->slot_tag[0] ) {
 		for ( i = 0; i < count; ++i ) {
 			const missionMarker_t *m = G_Mission_GetMarker( i );
 			if ( m && !Q_stricmp( m->role, role ) && !Q_stricmp( m->tag, def->slot_tag ) ) {
+				if ( !G_Mission_ObjectiveAnchorClear( objIdx, m->origin ) ) {
+					trap->Print( S_COLOR_RED "G_Mission: objective '%s' tagged marker is blocked or too close to another mission location\n", def->id );
+					return qfalse;
+				}
 				VectorCopy( m->origin, outOrigin );
 				VectorCopy( m->angles, outAngles );
 				return qtrue;
@@ -293,23 +340,46 @@ static qboolean G_Mission_ResolveObjectiveAnchor( int objIdx, vec3_t outOrigin, 
 		}
 	}
 
-	/* 2. First marker matching role */
+	/* Prefer the most distant safe objective marker. */
 	for ( i = 0; i < count; ++i ) {
 		const missionMarker_t *m = G_Mission_GetMarker( i );
 		if ( m && !Q_stricmp( m->role, role ) ) {
-			VectorCopy( m->origin, outOrigin );
-			VectorCopy( m->angles, outAngles );
-			return qtrue;
+			float dist = DistanceSquared( m->origin, g_missionState.entranceOrigin );
+			if ( G_Mission_ObjectiveAnchorClear( objIdx, m->origin ) &&
+				( !best || ( def->type != MISSION_OBJ_EXTRACT_ZONE && dist > bestDist ) ) ) {
+				best = m;
+				bestDist = dist;
+			}
 		}
 	}
-
-	/* 3. Stock-map fallback anchor (pick distinct slot from player spawn) */
-	if ( G_Garrison_GetFallbackAnchorCount() > 0 ) {
-		int fbIdx = ( objIdx + 1 ) % G_Garrison_GetFallbackAnchorCount();
-		return G_Garrison_GetFallbackAnchor( fbIdx, outOrigin, outAngles );
+	if ( best ) {
+		VectorCopy( best->origin, outOrigin );
+		VectorCopy( best->angles, outAngles );
+		return qtrue;
 	}
 
-	return qfalse;
+	if ( def->type == MISSION_OBJ_EXTRACT_ZONE ) {
+		VectorCopy( g_missionState.entranceOrigin, outOrigin );
+		VectorCopy( g_missionState.entranceAngles, outAngles );
+		return qtrue;
+	}
+
+	/* On stock maps, choose the farthest clear spawn anchor from the actual entrance. */
+	for ( i = 0; i < G_Garrison_GetFallbackAnchorCount(); ++i ) {
+		vec3_t origin, angles;
+		float dist;
+		if ( !G_Garrison_GetFallbackAnchor( i, origin, angles ) ||
+			!G_Mission_ObjectiveAnchorClear( objIdx, origin ) ) {
+			continue;
+		}
+		dist = DistanceSquared( origin, g_missionState.entranceOrigin );
+		if ( dist > bestDist ) {
+			bestDist = dist;
+			VectorCopy( origin, outOrigin );
+			VectorCopy( angles, outAngles );
+		}
+	}
+	return bestDist >= 0.0f;
 }
 
 static void G_Mission_SabotageDie( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int damage, int mod ) {
@@ -336,23 +406,52 @@ static void G_Mission_SabotageDie( gentity_t *self, gentity_t *inflictor, gentit
 }
 
 static void G_Mission_SpawnObjectives( void ) {
-	int i;
+	int i, pass;
 	if ( g_missionState.objsSpawned ) {
 		return;
 	}
 	g_missionState.objsSpawned = qtrue;
 
+	/* Resolve extraction first so every objective is checked against it. */
+	for ( pass = 0; pass < 2; ++pass ) {
+		for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
+			missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
+			missionObjRuntime_t *rt = &g_missionState.objRt[i];
+			if ( ( def->type == MISSION_OBJ_EXTRACT_ZONE ) != ( pass == 0 ) ) {
+				continue;
+			}
+			rt->entityNum = -1;
+			rt->hasAnchor = G_Mission_ResolveObjectiveAnchor( i, rt->origin, rt->angles );
+			if ( !rt->hasAnchor ) {
+				trap->Print( S_COLOR_RED "G_Mission: no safe anchor found for objective '%s'\n", def->id );
+				G_Mission_Finish( MISSION_STATUS_ERROR, "objective_anchor_unavailable", qfalse );
+				return;
+			}
+			trap->Print( "G_Mission: %s anchor '%s' at (%.0f %.0f %.0f)\n",
+				def->type == MISSION_OBJ_EXTRACT_ZONE ? "extraction" : "objective", def->id,
+				rt->origin[0], rt->origin[1], rt->origin[2] );
+			if ( def->type != MISSION_OBJ_EXTRACT_ZONE &&
+				DistanceSquared( rt->origin, g_missionState.entranceOrigin ) < MISSION_RECOMMENDED_SEPARATION_SQ ) {
+				trap->Print( S_COLOR_YELLOW "G_Mission: objective '%s' is less than 512 units from the entrance\n", def->id );
+			}
+			if ( def->type != MISSION_OBJ_EXTRACT_ZONE ) {
+				int j;
+				for ( j = 0; j < g_missionState.manifest.objective_count; ++j ) {
+					if ( g_missionState.manifest.objectives[j].type == MISSION_OBJ_EXTRACT_ZONE &&
+						g_missionState.objRt[j].hasAnchor &&
+						DistanceSquared( rt->origin, g_missionState.objRt[j].origin ) < MISSION_RECOMMENDED_SEPARATION_SQ ) {
+						trap->Print( S_COLOR_YELLOW "G_Mission: objective '%s' is less than 512 units from extraction '%s'\n",
+							def->id, g_missionState.manifest.objectives[j].id );
+					}
+				}
+			}
+		}
+	}
+
 	for ( i = 0; i < g_missionState.manifest.objective_count; ++i ) {
 		missionObjectiveDef_t *def = &g_missionState.manifest.objectives[i];
 		missionObjRuntime_t *rt = &g_missionState.objRt[i];
 		gentity_t *ent = NULL;
-
-		rt->entityNum = -1;
-		rt->hasAnchor = G_Mission_ResolveObjectiveAnchor( i, rt->origin, rt->angles );
-		if ( !rt->hasAnchor ) {
-			trap->Print( S_COLOR_YELLOW "G_Mission: no anchor found for objective '%s'\n", def->id );
-			continue;
-		}
 
 		if ( def->type == MISSION_OBJ_HACK_TERMINAL ) {
 			ent = G_Spawn( qtrue );
@@ -407,7 +506,7 @@ static void G_Mission_SpawnObjectives( void ) {
 			}
 		} else if ( def->type == MISSION_OBJ_EXTRACT_ZONE ) {
 			rt->spawned = qtrue;
-		}
+	}
 	}
 
 	g_missionState.hudDirty = 1;
@@ -520,7 +619,7 @@ void G_Mission_Init( void ) {
 		g_missionState.result.garrison_outcome.initial_total );
 }
 
-void G_Mission_OnClientSpawn( gentity_t *ent ) {
+void G_Mission_SelectPlayerSpawn( gentity_t *ent, vec3_t origin, vec3_t angles ) {
 	int i, count;
 	const missionMarker_t *spawnMarker = NULL;
 
@@ -544,9 +643,31 @@ void G_Mission_OnClientSpawn( gentity_t *ent ) {
 		}
 	}
 	if ( spawnMarker ) {
-		G_SetOrigin( ent, (float *)spawnMarker->origin );
-		VectorCopy( spawnMarker->origin, ent->client->ps.origin );
-		SetClientViewAngle( ent, (float *)spawnMarker->angles );
+		trace_t tr;
+		vec3_t mins = { -15, -15, DEFAULT_MINS_2 };
+		vec3_t maxs = { 15, 15, DEFAULT_MAXS_2 };
+		trap->Trace( &tr, spawnMarker->origin, mins, maxs, spawnMarker->origin,
+			ent->s.number, MASK_PLAYERSOLID, qfalse, 0, 0 );
+		if ( !tr.startsolid && !tr.allsolid ) {
+			VectorCopy( spawnMarker->origin, origin );
+			VectorCopy( spawnMarker->angles, angles );
+		} else {
+			trap->Print( S_COLOR_YELLOW "G_Mission: player spawn marker is blocked; using stock spawn\n" );
+		}
+	}
+}
+
+void G_Mission_OnClientSpawn( gentity_t *ent ) {
+	int i;
+	if ( !g_missionState.active || !ent || !ent->client || ent->s.number != 0 ) {
+		return;
+	}
+	if ( !g_missionState.hasEntrance ) {
+		VectorCopy( ent->client->ps.origin, g_missionState.entranceOrigin );
+		VectorCopy( ent->client->ps.viewangles, g_missionState.entranceAngles );
+		g_missionState.hasEntrance = qtrue;
+		trap->Print( "G_Mission: entrance at (%.0f %.0f %.0f)\n",
+			g_missionState.entranceOrigin[0], g_missionState.entranceOrigin[1], g_missionState.entranceOrigin[2] );
 	}
 
 	/* Apply generic loadout overrides */
@@ -778,15 +899,20 @@ void G_Mission_RunFrame( void ) {
 		return;
 	}
 
-	G_Garrison_RunFrame();
-
 	if ( g_missionState.finalized ) {
 		G_Mission_PublishHudState( qfalse );
 		return;
 	}
 
-	if ( !g_missionState.objsSpawned && ( level.time - g_missionState.startTimeMs ) >= MISSION_SPAWN_DELAY_MS ) {
+	if ( g_missionState.hasEntrance && !g_missionState.objsSpawned &&
+		( level.time - g_missionState.startTimeMs ) >= MISSION_SPAWN_DELAY_MS ) {
 		G_Mission_SpawnObjectives();
+	}
+	if ( g_missionState.finalized ) {
+		return;
+	}
+	if ( g_missionState.objsSpawned ) {
+		G_Garrison_RunFrame();
 	}
 
 	if ( g_missionState.manifest.map.time_limit_sec > 0.0 &&

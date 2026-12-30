@@ -15,6 +15,7 @@ int		G_Mission_ParseUnitDefJson( const char *jsonText, missionUnitDef_t *outDef,
 qboolean	G_Mission_IsActive( void );
 void		G_Mission_Init( void );
 void		G_Mission_RunFrame( void );
+void		G_Mission_SelectPlayerSpawn( gentity_t *ent, vec3_t origin, vec3_t angles );
 void		G_Mission_OnClientSpawn( gentity_t *ent );
 qboolean	G_Mission_TryUse( gentity_t *ent );
 void		G_Mission_OnEntityDamaged( gentity_t *targ, gentity_t *attacker, int take );

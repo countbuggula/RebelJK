@@ -3782,6 +3782,7 @@ void ClientSpawn(gentity_t *ent) {
 			}
 		}
 	}
+	G_Mission_SelectPlayerSpawn( ent, spawn_origin, spawn_angles );
 	client->pers.teamState.state = TEAM_ACTIVE;
 
 	// toggle the teleport bit so the client knows to not lerp

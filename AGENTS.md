@@ -49,6 +49,10 @@ for t in mission_phase1_test mission_phase2_test mission_phase3_test; do
   g++ -std=c++11 -Ishared -Icodemp -Ilib "tests/${t}.cpp" codemp/game/g_mission_json.cpp -o "/tmp/rebeljk_tests/${t}"
   "/tmp/rebeljk_tests/${t}"
 done
+gcc -std=gnu11 -DARCH_STRING='"x86_64"' -D_GAME -ffunction-sections -fdata-sections \
+  -Ishared -Icodemp -Ilib tests/mission_placement_test.c -Wl,--gc-sections -lm \
+  -o /tmp/rebeljk_tests/mission_placement_test
+/tmp/rebeljk_tests/mission_placement_test
 rm -rf /tmp/rebeljk_tests
 ```
 
