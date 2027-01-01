@@ -1,5 +1,23 @@
-This file will generally summarise the Github repo commit history
-Key: [-] removed, [+] added, [\*] modified
+# RebelJK changelog
+
+## Unreleased
+
+- Added manifest-driven mission launch, atomic results, player loadouts, and
+  separate insertion, objective, and extraction locations.
+- Added data-driven garrisons, patrols, alerts, reinforcements, and casualty
+  tracking, plus tactical objectives and HUD feedback.
+- Added faction-selected mission transports with solid, configurable collision
+  volumes and clearance-based placement.
+- Improved windowed mouse confinement and menu cursor handling.
+- Replaced the inherited project overview with a RebelJK-specific README,
+  retaining upstream attribution and linking to upstream release history.
+- Removed the inherited screenshot gallery from this code repository.
+
+## Historical upstream notes
+
+The following entries describe inherited OpenJK history, not necessarily
+features supported or changed by RebelJK. Key: [-] removed, [+] added,
+[\*] modified.
 
 # Features
 

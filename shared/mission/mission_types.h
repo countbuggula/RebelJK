@@ -138,12 +138,22 @@ typedef struct missionResolvedLoadout_s {
 	int		force_power_level[MISSION_NUM_FORCE_POWERS];
 } missionResolvedLoadout_t;
 
+#define MISSION_MAX_TRANSPORT_BOXES 64
+
+typedef struct missionTransportBox_s {
+	float	center[3];
+	int		radius;
+	int		half_height;
+} missionTransportBox_t;
+
 typedef struct missionTransportDef_s {
 	char	model[MISSION_MAX_ID_LEN];
 	float	radius;
 	float	height;
 	float	floor_offset;
 	int		scale_percent;
+	int		box_count;
+	missionTransportBox_t boxes[MISSION_MAX_TRANSPORT_BOXES];
 } missionTransportDef_t;
 
 typedef struct missionGarrisonDef_s {

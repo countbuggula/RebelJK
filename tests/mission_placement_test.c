@@ -15,6 +15,23 @@ static float blockedX;
 static qboolean groundTrace;
 static qboolean allBlocked;
 static qboolean blockNegative;
+static gentity_t spawned[110];
+static int spawnCount, linkedCount, freedCount, failAt;
+
+gentity_t *G_Spawn( qboolean essential ) {
+	(void)essential;
+	if ( spawnCount == failAt ) {
+		return NULL;
+	}
+	assert( spawnCount < (int)( sizeof( spawned ) / sizeof( spawned[0] ) ) );
+	memset( &spawned[spawnCount], 0, sizeof( spawned[0] ) );
+	return &spawned[spawnCount++];
+}
+void G_FreeEntity( gentity_t *ent ) { (void)ent; ++freedCount; }
+int G_ModelIndex( const char *name ) { (void)name; return 1; }
+void G_SetOrigin( gentity_t *ent, vec3_t origin ) { VectorCopy( origin, ent->r.currentOrigin ); }
+void G_SetAngles( gentity_t *ent, vec3_t angles ) { VectorCopy( angles, ent->s.angles ); }
+static void TestLink( sharedEntity_t *ent ) { (void)ent; ++linkedCount; }
 
 int Q_stricmp( const char *a, const char *b ) {
 	return strcasecmp( a, b );
@@ -59,6 +76,8 @@ int main( void ) {
 
 	imports.Print = TestPrint;
 	imports.Trace = TestTrace;
+	imports.LinkEntity = TestLink;
+	failAt = -1;
 	blockedX = -9999;
 	g_missionState.active = qtrue;
 	g_missionState.manifest.objective_count = 2;
@@ -175,6 +194,44 @@ int main( void ) {
 	assert( !G_Mission_NeedsTransport( origin, transportAnchors, 1 ) );
 	origin[0] = 129;
 	assert( G_Mission_NeedsTransport( origin, transportAnchors, 1 ) );
+
+	blockNegative = qfalse;
+	g_missionState.transportCount = 0;
+	g_missionState.transport.radius = 470;
+	g_missionState.transport.height = 106;
+	g_missionState.transport.floor_offset = 45;
+	g_missionState.transport.box_count = 1;
+	VectorSet( g_missionState.transport.boxes[0].center, 100, 0, 0 );
+	g_missionState.transport.boxes[0].radius = 32;
+	g_missionState.transport.boxes[0].half_height = 40;
+	VectorClear( origin );
+	VectorSet( angles, 0, 45, 0 );
+	G_Mission_SpawnTransport( origin, angles );
+	assert( spawnCount == 2 && linkedCount == 2 );
+	assert( spawned[1].r.contents == CONTENTS_SOLID );
+	assert( fabsf( spawned[1].r.currentOrigin[0] - 572.7107f ) < 0.01f );
+	assert( fabsf( spawned[1].r.currentOrigin[1] - 70.7107f ) < 0.01f );
+	assert( spawned[1].r.mins[0] == -46 && spawned[1].r.maxs[2] == 40 );
+
+	spawnCount = linkedCount = 0;
+	g_missionState.transportCount = 0;
+	g_missionState.transport.box_count = 0;
+	g_missionState.transport.radius = 1024;
+	g_missionState.transport.height = 1024;
+	g_missionState.transport.floor_offset = 260;
+	VectorClear( angles );
+	G_Mission_SpawnTransport( origin, angles );
+	assert( spawnCount == 109 && linkedCount == 109 );
+	for ( int i = 1; i < spawnCount; ++i ) {
+		assert( spawned[i].r.contents == CONTENTS_SOLID );
+		assert( spawned[i].r.maxs[0] <= 255 && spawned[i].r.maxs[2] <= 223 );
+	}
+
+	spawnCount = linkedCount = freedCount = 0;
+	g_missionState.transportCount = 0;
+	failAt = 3;
+	G_Mission_SpawnTransport( origin, angles );
+	assert( spawnCount == 3 && freedCount == 3 && g_missionState.transportCount == 0 );
 
 	puts( "PASS: mission placement" );
 	return 0;
